@@ -103,7 +103,7 @@ pub fn load_fonts(te: &mut TextEngine) -> Option<Fonts> {
     let semi = b.join().ok().flatten().map_or(ui, |f| te.add(f));
     let mono = c.join().ok().flatten().map_or(ui, |f| te.add(f));
     // The type scale: the sizes in the code are design sizes; on screen
-    // they are scaled by `theme::metrics().type_scale` (default 1.08, FF-30).
+    // they are scaled by `theme::metrics().type_scale` (default 1.04, FF-66).
     te.set_size_boost(crate::theme::metrics().type_scale);
     Some(Fonts { ui, semi, mono })
 }
@@ -557,8 +557,13 @@ impl NoticeAct {
     }
 }
 
+pub const UI_SCALES: [u16; 5] = [90, 100, 110, 125, 140];
+
 pub struct Ui {
+    /// Effective scale (`dpi_scale * ui_scale`), used by `px`/`pf`.
     pub s: f32,
+    /// Display DPI scale factor reported by the window system.
+    pub dpi_scale: f32,
     pub w: usize,
     pub h: usize,
     pub lay: Layout,
@@ -806,6 +811,7 @@ impl Ui {
     ) -> Ui {
         let mut ui = Ui {
             s,
+            dpi_scale: s,
             w,
             h,
             lay: Layout::default(),
@@ -1423,10 +1429,62 @@ impl Ui {
         v * self.s
     }
 
-    pub fn resize(&mut self, w: usize, h: usize, s: f32) {
+    /// User UI scale in percent (setting `ui.scale`, default 100%).
+    pub fn ui_scale_pct(&self) -> u16 {
+        let Some(raw) = self.settings.get("ui.scale") else { return 100 };
+        let t = raw.trim().trim_end_matches('%');
+        if let Ok(p) = t.parse::<u16>()
+            && (75..=175).contains(&p)
+        {
+            return p;
+        }
+        if let Ok(f) = t.parse::<f32>()
+            && f.is_finite()
+            && (0.75..=1.75).contains(&f)
+        {
+            return (f * 100.0).round() as u16;
+        }
+        100
+    }
+
+    pub fn ui_scale(&self) -> f32 {
+        self.ui_scale_pct() as f32 / 100.0
+    }
+
+    pub fn set_ui_scale_pct(&mut self, pct: u16) {
+        let pct = pct.clamp(75, 175);
+        if pct == self.ui_scale_pct() {
+            return;
+        }
+        if pct == 100 {
+            self.settings.remove("ui.scale");
+        } else {
+            self.settings.set_string("ui.scale", &pct.to_string());
+        }
+        self.resize(self.w, self.h, self.dpi_scale);
+        self.set_notice(format!("UI scale: {pct}%"));
+    }
+
+    pub fn step_ui_scale(&mut self, dir: i32) {
+        let cur = self.ui_scale_pct();
+        let next = if dir > 0 {
+            UI_SCALES.iter().copied().find(|&p| p > cur).unwrap_or(*UI_SCALES.last().unwrap_or(&140))
+        } else {
+            UI_SCALES.iter().rev().copied().find(|&p| p < cur).unwrap_or(UI_SCALES[0])
+        };
+        self.set_ui_scale_pct(next);
+    }
+
+    pub fn resize(&mut self, w: usize, h: usize, dpi_scale: f32) {
         self.w = w;
         self.h = h;
-        self.s = s;
+        self.dpi_scale = if dpi_scale.is_finite() && dpi_scale > 0.0 { dpi_scale } else { 1.0 };
+        let new_s = (self.dpi_scale * self.ui_scale()).clamp(0.5, 4.0);
+        if (new_s - self.s).abs() > 1e-4 {
+            // Drop cached glyphs from the prior scale factor.
+            self.te.set_size_boost(crate::theme::metrics().type_scale);
+        }
+        self.s = new_s;
         let m = crate::theme::metrics();
         let (wi, hi) = (w as i32, h as i32);
         let bar_h = self.px(m.top_bar_h);
@@ -1483,7 +1541,7 @@ impl Ui {
                 Rect::new(details.x, details.y, iw, details.h)
             }
         };
-        let head_h = self.px(26.0);
+        let head_h = self.px(28.0);
         // Dense rows, like a list you scan (calm pass, FF-59).
         let row_h = self.px(m.row_h).max(12);
         let sb_w = self.px(12.0);
@@ -1804,7 +1862,7 @@ impl Ui {
     /// Snapshots and `--serve`: re-apply live design tokens (`theme::metrics`).
     pub fn apply_tokens_now(&mut self) {
         self.te.set_size_boost(crate::theme::metrics().type_scale);
-        self.resize(self.w, self.h, self.s);
+        self.resize(self.w, self.h, self.dpi_scale);
         self.damage.full = true;
     }
 
@@ -1920,7 +1978,7 @@ impl Ui {
         self.layout = l;
         self.settings.set_string("ui.layout", l.as_setting());
         self.r.file_top = 0;
-        self.resize(self.w, self.h, self.s);
+        self.resize(self.w, self.h, self.dpi_scale);
     }
 
     pub fn set_remote(&mut self, remote: bool) {
@@ -2141,6 +2199,14 @@ impl Ui {
         if self.menu.is_some() {
             return self.menu_key(k);
         }
+        match k {
+            Key::Ctrl('=') | Key::Ctrl('+') | Key::CtrlShift('=') | Key::CtrlShift('+') => {
+                return self.step_ui_scale(1);
+            }
+            Key::Ctrl('-') | Key::CtrlShift('-') => return self.step_ui_scale(-1),
+            Key::Ctrl('0') => return self.set_ui_scale_pct(100),
+            _ => {}
+        }
         // The rebase plan takes the keys while it is open (like a dialog),
         // unless the palette or a panel is on top.
         if self.r.rebase.is_some()
@@ -2336,7 +2402,7 @@ impl Ui {
         } else {
             self.focus = Focus::List;
         }
-        self.resize(self.w, self.h, self.s);
+        self.resize(self.w, self.h, self.dpi_scale);
     }
 
     /// Scrolls code sideways by `px` over a diff (no wrap), up to the
@@ -3387,10 +3453,10 @@ impl Ui {
         // macOS keeps its traffic lights at the left of the bar.
         let left = if self.chrome == Chrome::MacInset { self.pf(80.0) } else { self.pf(12.0) };
         let mut controls = Vec::new();
-        let mark = Rect::new(left as i32, (cy - self.pf(11.0)) as i32, self.px(22.0), self.px(22.0));
+        let mark = Rect::new(left as i32, (cy - self.pf(12.0)) as i32, self.px(24.0), self.px(24.0));
         self.draw_top_mark(cv, mark);
         let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
-        let base = (cy + self.pf(4.5)).round();
+        let base = (cy + self.pf(4.8)).round();
         let mut buttons = Vec::new();
         let mut x = mark.right() as f32 + self.pf(10.0);
         if self.is_hot(Hot::Top(TopAction::Repo))
@@ -3400,10 +3466,10 @@ impl Ui {
             cv.fill_round(nr.inset(-self.px(4.0), 0), self.pf(metrics().radius_md), bg);
             self.draw_top_mark(cv, mark);
         }
-        x = self.te.draw(cv, semi, self.pf(13.5), x, base, &self.r.repo_name.clone(), TEXT(), self.pf(200.0));
+        x = self.te.draw(cv, semi, self.pf(14.0), x, base, &self.r.repo_name.clone(), TEXT(), self.pf(210.0));
         // Clicking the name (or the mark) opens another repository.
         let name_r =
-            Rect::new(mark.x, (cy - self.pf(13.0)) as i32, (x - mark.x as f32) as i32 + self.px(4.0), self.px(26.0));
+            Rect::new(mark.x, (cy - self.pf(14.0)) as i32, (x - mark.x as f32) as i32 + self.px(4.0), self.px(28.0));
         buttons.push((name_r, TopAction::Repo));
         controls.push((name_r.x, name_r.right()));
         x += self.pf(6.0);
@@ -3417,7 +3483,7 @@ impl Ui {
             .unwrap_or(if self.r.git.is_some() { "detached" } else { "…" })
             .to_string();
         let bw = self.te.measure(ui, self.pf(12.5), &branch) + self.pf(24.0);
-        let pill = Rect::new(x as i32, (cy - self.pf(13.0)) as i32, bw as i32, self.px(26.0));
+        let pill = Rect::new(x as i32, (cy - self.pf(14.0)) as i32, bw as i32, self.px(28.0));
         if self.is_hot(Hot::Top(TopAction::Branch)) {
             let (pbg, _) = self.control_colors(Hot::Top(TopAction::Branch), BG_BAR(), BORDER());
             cv.fill_round(pill, self.pf(metrics().radius_md), pbg);
@@ -3432,8 +3498,8 @@ impl Ui {
         let (ahead, behind) = head.map_or((0, 0), |h| (h.ahead, h.behind));
         let right = if self.lay.caption.is_empty() { r.right() } else { self.lay.caption.x };
         // Gear: settings.
-        let gs = self.px(26.0);
-        let gear = Rect::new((right as f32 - self.pf(8.0)) as i32 - gs, (cy - self.pf(13.0)) as i32, gs, gs);
+        let gs = self.px(28.0);
+        let gear = Rect::new((right as f32 - self.pf(8.0)) as i32 - gs, (cy - self.pf(14.0)) as i32, gs, gs);
         if self.is_hot(Hot::Top(TopAction::Settings)) {
             let (gbg, _) = self.control_colors(Hot::Top(TopAction::Settings), BG_BAR(), BORDER());
             cv.fill_round(gear, self.pf(metrics().radius_md), gbg);
@@ -3452,7 +3518,7 @@ impl Ui {
             Some(b) if b == op => format!("{}…", running.unwrap_or(op).verb()),
             _ => idle.to_string(),
         };
-        let (row_y, row_h) = ((cy - self.pf(13.0)) as i32, self.px(26.0));
+        let (row_y, row_h) = ((cy - self.pf(14.0)) as i32, self.px(28.0));
         let row = move |l: f32, r: f32| Rect::new(l as i32, row_y, (r - l) as i32, row_h);
         let ai = self.button(cv, bx, cy, "AI", None, true, TopAction::Ai, None);
         buttons.push((row(ai, bx), TopAction::Ai));
@@ -3493,9 +3559,9 @@ impl Ui {
         controls.push((stash as i32, gear.right()));
         // Search / command field: borderless recessed well at rest, quiet border on hover, accent on focus.
         let (lo, hi) = (pill.right() + self.px(16.0), stash as i32 - self.px(16.0));
-        let sw = self.px(360.0).min(hi - lo).max(self.px(160.0));
+        let sw = self.px(420.0).min(hi - lo).max(self.px(160.0));
         let sx0 = ((r.w - sw) / 2).min(hi - sw).max(lo);
-        let search = Rect::new(sx0, (cy - self.pf(13.0)) as i32, sw, self.px(26.0));
+        let search = Rect::new(sx0, (cy - self.pf(14.0)) as i32, sw, self.px(28.0));
         let srad = self.pf(metrics().radius_md);
         if self.palette.is_some() {
             cv.round_border(search, srad, ACCENT(), BG_INPUT());
@@ -3516,7 +3582,7 @@ impl Ui {
         self.te.draw(
             cv,
             ui,
-            self.pf(12.0),
+            self.pf(12.5),
             sx + self.pf(18.0),
             base - self.pf(0.3),
             "Jump to branch, commit or command",
@@ -3881,12 +3947,12 @@ impl Ui {
         glyph: Option<Glyph>,
     ) -> f32 {
         let ui = self.f.ui;
-        let size = self.pf(12.0);
+        let size = self.pf(12.5);
         let tw = self.te.measure(ui, size, label);
-        let bw_badge = badge.as_ref().map_or(0.0, |b| self.te.measure(ui, self.pf(11.0), b) + self.pf(7.0));
-        let icon = if accent || glyph.is_some() { self.pf(17.0) } else { 0.0 };
+        let bw_badge = badge.as_ref().map_or(0.0, |b| self.te.measure(ui, self.pf(11.5), b) + self.pf(7.0));
+        let icon = if accent || glyph.is_some() { self.pf(18.0) } else { 0.0 };
         let w = tw + bw_badge + icon + self.pf(22.0);
-        let r = Rect::new((right - w) as i32, (cy - self.pf(13.0)) as i32, w as i32, self.px(26.0));
+        let r = Rect::new((right - w) as i32, (cy - self.pf(14.0)) as i32, w as i32, self.px(28.0));
         let h = Hot::Top(action);
         // Quiet at rest: no box, just the icon and the label; the pointer
         // brings a soft fill (calm toolbar, FF-59).
@@ -3908,7 +3974,7 @@ impl Ui {
         let tx = r.x as f32 + self.pf(10.0) + icon;
         let end = self.te.draw(cv, ui, size, tx, base, label, fg, w);
         if let Some(b) = badge {
-            self.te.draw(cv, ui, self.pf(11.0), end + self.pf(5.0), base, &b, ACCENT_FG(), w);
+            self.te.draw(cv, ui, self.pf(11.5), end + self.pf(5.0), base, &b, ACCENT_FG(), w);
         }
         r.x as f32
     }
@@ -4133,18 +4199,18 @@ impl Ui {
                 RefKind::Tag => Glyph::Tag,
                 _ => Glyph::Stash,
             };
-            let tw = self.te.measure(cfont, self.pf(10.5), &name).min(self.pf(150.0));
-            let iw = self.pf(12.5);
+            let tw = self.te.measure(cfont, self.pf(11.0), &name).min(self.pf(155.0));
+            let iw = self.pf(13.0);
             let cw = tw + iw + self.pf(12.0);
             if x + cw > max_x - self.pf(60.0) {
                 break;
             }
             let chip =
-                Rect::new(x as i32, (r.y as f32 + r.h as f32 / 2.0 - self.pf(9.0)) as i32, cw as i32, self.px(18.0));
+                Rect::new(x as i32, (r.y as f32 + r.h as f32 / 2.0 - self.pf(9.5)) as i32, cw as i32, self.px(19.0));
             cv.round_border(chip, self.pf(metrics().radius_sm), cborder, cbg);
             let cy = r.y as f32 + r.h as f32 / 2.0;
-            self.glyph(cv, glyph, x + self.pf(9.5), cy, self.pf(4.4), ccolor);
-            self.te.draw(cv, cfont, self.pf(10.5), x + self.pf(5.5) + iw, base - self.pf(0.6), &name, cfg, tw + 1.0);
+            self.glyph(cv, glyph, x + self.pf(9.5), cy, self.pf(4.6), ccolor);
+            self.te.draw(cv, cfont, self.pf(11.0), x + self.pf(5.5) + iw, base - self.pf(0.6), &name, cfg, tw + 1.0);
             x += cw + self.pf(5.0);
         }
         // To push (↑) or to pull (↓).
@@ -4173,9 +4239,9 @@ impl Ui {
         let x = if prefix.is_empty() {
             x
         } else {
-            self.te.draw(cv, ui, self.pf(12.5), x, base, prefix, prefix_color, max_x - x)
+            self.te.draw(cv, ui, self.pf(13.0), x, base, prefix, prefix_color, max_x - x)
         };
-        let end = self.te.draw(cv, ui, self.pf(12.5), x, base, rest, subj_color, max_x - x);
+        let end = self.te.draw(cv, ui, self.pf(13.0), x, base, rest, subj_color, max_x - x);
         if c.has_body && end + self.pf(16.0) < max_x {
             // "Has a description" marker.
             let mx = end + self.pf(8.0);
@@ -4185,10 +4251,10 @@ impl Ui {
         }
         let author_c = if selected { TEXT() } else { TEXT_2() };
         let meta_c = if selected { TEXT_2() } else { TEXT_3() };
-        self.te.draw(cv, ui, self.pf(12.0), author_x, base, &c.author, author_c, date_x - author_x - self.pf(12.0));
+        self.te.draw(cv, ui, self.pf(12.5), author_x, base, &c.author, author_c, date_x - author_x - self.pf(12.0));
         let when = fmt::relative(c.time, self.now, self.r.tz);
-        self.te.draw(cv, ui, self.pf(11.5), date_x, base, &when, meta_c, sha_x - date_x - self.pf(10.0));
-        self.te.draw(cv, self.f.mono, self.pf(11.5), sha_x, base, &c.id.short(8), meta_c, self.pf(76.0));
+        self.te.draw(cv, ui, self.pf(12.0), date_x, base, &when, meta_c, sha_x - date_x - self.pf(10.0));
+        self.te.draw(cv, self.f.mono, self.pf(12.0), sha_x, base, &c.id.short(8), meta_c, self.pf(80.0));
         // CI status before the SHA: quiet muted dot.
         if let Some((st, _)) = self.r.ci.get(&c.id) {
             let color = match st {
@@ -4273,9 +4339,9 @@ impl Ui {
             None => c.subject.to_string(),
         };
         let has_body = c.has_body;
-        let s14 = self.pf(13.5);
+        let s14 = self.pf(15.0);
         let subj = wrap(&mut self.te, semi, s14, &subject, maxw).len().clamp(1, 2);
-        let y = self.pf(26.0) + subj as f32 * self.pf(19.0);
+        let y = self.pf(26.0) + subj as f32 * self.pf(21.0);
         let body: Vec<String> = match &self.r.details {
             Some(det) if compare.is_none() => body_paragraphs(&det.message),
             _ => Vec::new(),
@@ -4285,10 +4351,10 @@ impl Ui {
         if no_body {
             return (y + self.pf(22.0) - self.pf(96.0)).round().min(0.0) as i32;
         }
-        let s12 = self.pf(12.0);
+        let s12 = self.pf(12.5);
         let lines: usize = body.iter().map(|p| wrap(&mut self.te, ui, s12, p, maxw).len().max(1)).sum();
         let shown = if loaded { lines.clamp(1, Self::BODY_LINES) } else { 2 };
-        let meta = y + shown as f32 * self.pf(17.0) + self.pf(Self::BODY_GAP);
+        let meta = y + shown as f32 * self.pf(18.0) + self.pf(Self::BODY_GAP);
         (meta - self.pf(96.0)).round() as i32
     }
 
@@ -4353,10 +4419,10 @@ impl Ui {
             Some((a, b)) => format!("Changes from {} to {}", a.short(8), b.short(8)),
             None => c.subject.to_string(),
         };
-        let (s14, s12) = (self.pf(13.5), self.pf(12.0));
+        let (s14, s12) = (self.pf(15.0), self.pf(12.5));
         for line in wrap(&mut self.te, semi, s14, &subject, maxw).into_iter().take(2) {
             self.te.draw(cv, semi, s14, x0, y, &line, TEXT(), maxw);
-            y += self.pf(19.0);
+            y += self.pf(21.0);
         }
         self.compare_btns = [Rect::default(); 2];
         if compare.is_some() {
@@ -4392,7 +4458,7 @@ impl Ui {
         // The body gets the lines that fit above the author row; the last
         // visible line ends in an ellipsis when more text follows.
         let meta_y = d.y as f32 + self.pf(96.0) + self.details_extra as f32;
-        let lh = self.pf(17.0);
+        let lh = self.pf(18.0);
         let fit = ((meta_y - self.pf(Self::BODY_GAP) - y) / lh).round().max(0.0) as usize;
         let lines: Vec<String> = body
             .iter()
@@ -4417,7 +4483,7 @@ impl Ui {
         let iw = self.te.measure(semi, self.pf(10.0), &ini);
         self.te.draw(cv, semi, self.pf(10.0), x0 + av - iw / 2.0, meta_y + self.pf(3.5), &ini, ini_fg, av * 2.0);
         let mx = x0 + av * 2.0 + self.pf(10.0);
-        let end = self.te.draw(cv, semi, self.pf(12.0), mx, meta_y - self.pf(2.0), &c.author, TEXT(), maxw * 0.5);
+        let end = self.te.draw(cv, semi, self.pf(12.5), mx, meta_y - self.pf(2.0), &c.author, TEXT(), maxw * 0.5);
         self.te.draw(
             cv,
             ui,
@@ -10339,5 +10405,33 @@ mod tests {
         assert_eq!(split_prefix("Note: something"), ("", "Note: something"));
         assert_eq!(split_prefix("feat(two words): x"), ("", "feat(two words): x"));
         assert_eq!(split_prefix("no colon"), ("", "no colon"));
+    }
+
+    #[test]
+    fn ui_scale_multiplies_dpi_without_compounding() {
+        let mut te = TextEngine::new();
+        let Some(f) = load_fonts(&mut te) else { return };
+        let sinks: SinkFactory = Arc::new(|_| Arc::new(|_| {}));
+        let empty = crate::settings::Settings::parse("");
+        let mut ui = Ui::new(te, f, empty.clone(), empty, None, sinks, 1920, 1200, 1.5);
+        assert!((ui.s - 1.5).abs() < 1e-4);
+        assert_eq!(ui.ui_scale_pct(), 100);
+        // Ctrl+= steps to 110%; effective scale is 1.5 * 1.10 = 1.65.
+        ui.key(Key::Ctrl('='));
+        assert_eq!(ui.ui_scale_pct(), 110);
+        assert!((ui.s - 1.65).abs() < 1e-4);
+        // Relayouts (sidebar style, details layout, diff_max) must not compound ui.scale.
+        ui.set_side_style("rail");
+        ui.set_layout(DetailsLayout::Beside);
+        ui.toggle_diff_max();
+        assert!((ui.s - 1.65).abs() < 1e-4);
+        // Ctrl+0 resets to 100% (1.5).
+        ui.key(Key::Ctrl('0'));
+        assert_eq!(ui.ui_scale_pct(), 100);
+        assert!((ui.s - 1.5).abs() < 1e-4);
+        // Ctrl+- steps to 90% (1.35).
+        ui.key(Key::Ctrl('-'));
+        assert_eq!(ui.ui_scale_pct(), 90);
+        assert!((ui.s - 1.35).abs() < 1e-4);
     }
 }

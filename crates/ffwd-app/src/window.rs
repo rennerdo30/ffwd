@@ -63,6 +63,12 @@ struct App {
     title: String,
     gfx: Option<Gfx>,
     size: (usize, usize),
+    /// Saved logical size and maximized flag read from `state.toml` before window creation.
+    saved_size: Option<(f64, f64)>,
+    saved_maximized: bool,
+    /// Last non-maximized logical window size, persisted on exit.
+    normal_size: Option<(u32, u32)>,
+    was_maximized: bool,
     mods: ModifiersState,
     cursor: (i32, i32),
     exit_code: i32,
@@ -76,6 +82,12 @@ struct App {
 }
 
 pub fn run(args: &Args, t0: Instant) -> i32 {
+    let smoke = args.smoke;
+    // Read `state.toml` off the UI thread concurrently with EventLoop creation
+    // so saved window geometry is ready before `resumed()` without blocking.
+    let state_thread = std::thread::spawn(move || {
+        if smoke { crate::settings::Settings::parse("") } else { crate::settings::Settings::load_state() }
+    });
     let event_loop = match EventLoop::<UserEvent>::with_user_event().build() {
         Ok(e) => e,
         Err(e) => {
@@ -84,6 +96,8 @@ pub fn run(args: &Args, t0: Instant) -> i32 {
         }
     };
     trace(t0, "event loop built");
+    let state = state_thread.join().unwrap_or_else(|_| crate::settings::Settings::parse(""));
+    let (saved_size, saved_maximized) = saved_window_geometry(&state);
     event_loop.set_control_flow(ControlFlow::Wait);
     let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
     let sinks: SinkFactory = Arc::new(move |id| {
@@ -118,7 +132,6 @@ pub fn run(args: &Args, t0: Instant) -> i32 {
             }
         });
     }
-    let smoke = args.smoke;
     let fonts_proxy = Mutex::new(event_loop.create_proxy());
     let font_thread = Some(std::thread::spawn(move || {
         // Wakes the event loop when the window is already up without the
@@ -134,12 +147,9 @@ pub fn run(args: &Args, t0: Instant) -> i32 {
         }
         let _wake = Wake(fonts_proxy);
         let mut te = TextEngine::new();
-        // Settings and session state are read here too, so file I/O stays
-        // off the UI thread.
+        // Settings are read here too, so file I/O stays off the UI thread.
         let settings = crate::settings::Settings::load();
         crate::settings::Settings::choose_git();
-        // Agent smoke runs neither read nor write the user's session.
-        let state = if smoke { crate::settings::Settings::parse("") } else { crate::settings::Settings::load_state() };
         let f = load_fonts(&mut te).map(|fonts| Loaded { te, fonts, settings, state });
         trace(t0, "fonts parsed (worker)");
         f
@@ -157,6 +167,10 @@ pub fn run(args: &Args, t0: Instant) -> i32 {
         title: String::new(),
         gfx: None,
         size: (0, 0),
+        saved_size,
+        saved_maximized,
+        normal_size: saved_size.map(|(w, h)| (w.round() as u32, h.round() as u32)),
+        was_maximized: saved_maximized,
         mods: ModifiersState::empty(),
         cursor: (0, 0),
         exit_code: 0,
@@ -171,6 +185,9 @@ pub fn run(args: &Args, t0: Instant) -> i32 {
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("ffwd: event loop failed: {e}");
         return 1;
+    }
+    if !smoke {
+        app.persist_window_geometry();
     }
     app.exit_code
 }
@@ -419,7 +436,8 @@ impl App {
         if buf.len() < w * h {
             return;
         }
-        let (bar, tabs, status) = (px(46.0).min(h), px(32.0), px(26.0));
+        let m = crate::theme::metrics();
+        let (bar, tabs, status) = (px(m.top_bar_h).min(h), px(m.tab_bar_h), px(m.status_bar_h));
         let side = px(236.0).min(w / 4);
         for y in 0..h {
             let row = &mut buf[y * w..(y + 1) * w];
@@ -449,7 +467,14 @@ impl App {
         trace(self.t0, "fonts ready");
         let Some(window) = self.gfx.as_ref().map(|g| g.window.clone()) else { return };
         let sz = window.inner_size();
-        self.size = (sz.width as usize, sz.height as usize);
+        let new = (sz.width as usize, sz.height as usize);
+        if new != self.size {
+            self.size = new;
+            if let (Some(g), Some(w), Some(h)) = (&mut self.gfx, NonZeroU32::new(sz.width), NonZeroU32::new(sz.height))
+            {
+                let _ = g.surface.resize(w, h);
+            }
+        }
         let mut ui = Ui::new(
             te,
             fonts,
@@ -480,6 +505,35 @@ impl App {
         self.start_update_check();
         self.smoke_check(el);
     }
+
+    fn record_window_geometry(&mut self) {
+        let Some(g) = &self.gfx else { return };
+        if g.window.is_minimized().unwrap_or(false) {
+            return;
+        }
+        let max = g.window.is_maximized();
+        self.was_maximized = max;
+        if !max {
+            let sz = g.window.inner_size();
+            let s = g.window.scale_factor();
+            if sz.width > 0 && sz.height > 0 && s.is_finite() && s > 0.0 {
+                let lw = (sz.width as f64 / s).round().clamp(720.0, 7680.0) as u32;
+                let lh = (sz.height as f64 / s).round().clamp(420.0, 4320.0) as u32;
+                self.normal_size = Some((lw, lh));
+            }
+        }
+    }
+
+    fn persist_window_geometry(&self) {
+        let mut entries: Vec<(&str, String)> = Vec::new();
+        if let Some((w, h)) = self.normal_size {
+            entries.push(("window.width", w.to_string()));
+            entries.push(("window.height", h.to_string()));
+        }
+        entries.push(("window.maximized", if self.was_maximized { "true" } else { "false" }.to_string()));
+        let refs: Vec<(&str, &str)> = entries.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        crate::settings::Settings::save_state_batch_sync(&refs);
+    }
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -487,11 +541,20 @@ impl ApplicationHandler<UserEvent> for App {
         if self.gfx.is_some() {
             return;
         }
+        let monitor = el.primary_monitor().map(|m| {
+            let sz = m.size().to_logical::<f64>(m.scale_factor());
+            (sz.width, sz.height)
+        });
+        let (init_w, init_h) = initial_window_size(self.saved_size, monitor);
+        if self.normal_size.is_none() {
+            self.normal_size = Some((init_w.round() as u32, init_h.round() as u32));
+        }
         #[allow(unused_mut)]
         let mut attrs = Window::default_attributes()
             .with_title("ffwd")
-            .with_inner_size(LogicalSize::new(1440.0, 900.0))
+            .with_inner_size(LogicalSize::new(init_w, init_h))
             .with_min_inner_size(LogicalSize::new(720.0, 420.0))
+            .with_maximized(!self.smoke && self.saved_maximized)
             .with_visible(false);
         #[cfg(windows)]
         {
@@ -587,6 +650,7 @@ impl ApplicationHandler<UserEvent> for App {
                 None => self.pending.push((id, m)),
             },
             UserEvent::Frame => {
+                self.record_window_geometry();
                 if let (Some(ui), Some(g)) = (&mut self.ui, &self.gfx) {
                     #[cfg(windows)]
                     let state = crate::frame::max_button_state();
@@ -653,7 +717,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
         match ev {
-            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::CloseRequested => {
+                self.record_window_geometry();
+                el.exit();
+            }
             WindowEvent::Resized(sz) => {
                 let new = (sz.width as usize, sz.height as usize);
                 if new == self.size {
@@ -665,6 +732,7 @@ impl ApplicationHandler<UserEvent> for App {
                 {
                     let _ = g.surface.resize(w, h);
                 }
+                self.record_window_geometry();
                 if let (Some(ui), Some(g)) = (&mut self.ui, &self.gfx) {
                     ui.resize(new.0, new.1, g.window.scale_factor() as f32);
                     ui.set_remote(platform::is_remote_session());
@@ -784,5 +852,56 @@ impl ApplicationHandler<UserEvent> for App {
         }
         self.after_input();
         self.request();
+    }
+}
+
+fn saved_window_geometry(state: &crate::settings::Settings) -> (Option<(f64, f64)>, bool) {
+    let w = state.get("window.width").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 720.0);
+    let h = state.get("window.height").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 420.0);
+    let max = state.get("window.maximized") == Some("true");
+    (w.zip(h), max)
+}
+
+fn initial_window_size(saved: Option<(f64, f64)>, monitor: Option<(f64, f64)>) -> (f64, f64) {
+    if let Some((w, h)) = saved {
+        let (max_w, max_h) = monitor.map_or((3840.0, 2160.0), |(mw, mh)| (mw.max(720.0), mh.max(420.0)));
+        return (w.clamp(720.0, max_w), h.clamp(420.0, max_h));
+    }
+    if let Some((mw, mh)) = monitor
+        && mw.is_finite()
+        && mh.is_finite()
+        && mw > 0.0
+        && mh > 0.0
+    {
+        let w = (mw * 0.78).clamp(960.0, 1920.0).min((mw - 40.0).max(720.0));
+        let h = (mh * 0.80).clamp(640.0, 1200.0).min((mh - 80.0).max(420.0));
+        return (w.round(), h.round());
+    }
+    (1600.0, 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_size_scales_to_monitor_and_clamps_saved() {
+        // 4K at 150% DPI -> 2560x1440 logical: comfortable ~75-80% window.
+        assert_eq!(initial_window_size(None, Some((2560.0, 1440.0))), (1920.0, 1152.0));
+        // 1080p at 100% DPI -> 1920x1080 logical.
+        assert_eq!(initial_window_size(None, Some((1920.0, 1080.0))), (1498.0, 864.0));
+        // Saved size is kept and clamped to the monitor bounds.
+        assert_eq!(initial_window_size(Some((1800.0, 1100.0)), Some((2560.0, 1440.0))), (1800.0, 1100.0));
+        assert_eq!(initial_window_size(Some((2400.0, 1300.0)), Some((1920.0, 1080.0))), (1920.0, 1080.0));
+        // Fallback when monitor size is unavailable.
+        assert_eq!(initial_window_size(None, None), (1600.0, 1000.0));
+    }
+
+    #[test]
+    fn saved_geometry_parses_state_values() {
+        let s = crate::settings::Settings::parse("[window]\nwidth = 1820\nheight = 1080\nmaximized = true\n");
+        assert_eq!(saved_window_geometry(&s), (Some((1820.0, 1080.0)), true));
+        let tiny = crate::settings::Settings::parse("[window]\nwidth = 100\nheight = 100\n");
+        assert_eq!(saved_window_geometry(&tiny), (None, false));
     }
 }

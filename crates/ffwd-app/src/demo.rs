@@ -219,7 +219,7 @@ pub fn populate(ui: &mut Ui) {
         })),
     );
 
-    ui.resize(ui.w, ui.h, ui.s);
+    ui.resize(ui.w, ui.h, ui.dpi_scale);
 }
 
 fn sample_diff(path: &str) -> FileDiff {

@@ -63,12 +63,12 @@ pub struct Metrics {
 }
 
 pub const DEFAULT_METRICS: Metrics = Metrics {
-    type_scale: 0.92,
-    row_h: 22.0,
-    side_row_h: 22.0,
-    top_bar_h: 38.0,
-    tab_bar_h: 27.0,
-    status_bar_h: 22.0,
+    type_scale: 1.04,
+    row_h: 25.0,
+    side_row_h: 25.0,
+    top_bar_h: 44.0,
+    tab_bar_h: 30.0,
+    status_bar_h: 24.0,
     radius_sm: 4.0,
     radius_md: 6.0,
     radius_lg: 8.0,

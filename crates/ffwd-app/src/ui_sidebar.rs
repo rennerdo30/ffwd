@@ -193,7 +193,7 @@ impl Ui {
     pub fn set_side_style(&mut self, key: &str) {
         self.settings.set_string("ui.sidebar", key);
         self.side_view_hot = None;
-        self.resize(self.w, self.h, self.s);
+        self.resize(self.w, self.h, self.dpi_scale);
         self.rebuild_side();
     }
 
@@ -329,7 +329,7 @@ impl Ui {
     /// Compact bottom footer strip holding secondary views in `List` style.
     fn view_list_footer_rect(&self) -> Rect {
         let p = self.side_panel();
-        let h = self.px(34.0);
+        let h = self.px(36.0);
         Rect::new(p.x, p.bottom() - h, p.w, h)
     }
 
@@ -341,7 +341,7 @@ impl Ui {
         let p = self.side_panel();
         let here = self.side_here_rect();
         let top = if here.is_empty() { p.y + self.px(6.0) } else { here.bottom() + self.px(4.0) };
-        let h = self.px(24.0);
+        let h = self.px(27.0);
         let n = self.views().len();
         let primary = n.min(2);
         let mut rects = Vec::with_capacity(n);
@@ -536,7 +536,7 @@ impl Ui {
             self.te.draw(
                 cv,
                 font,
-                self.pf(12.5),
+                self.pf(13.0),
                 gx + self.pf(13.0),
                 base,
                 v.name,
@@ -711,7 +711,7 @@ impl Ui {
         }
     }
 
-    /// The filter field under the header/views: compact 24 px recessed input.
+    /// The filter field under the header/views: compact 26 px recessed input.
     pub(super) fn side_filter_rect(&self) -> Rect {
         let p = self.side_panel();
         let top = match self.side_style() {
@@ -723,7 +723,7 @@ impl Ui {
             }
             SideStyle::Bar => self.view_bar_rect().bottom() + self.px(24.0),
         };
-        Rect::new(p.x + self.px(8.0), top, p.w - self.px(16.0), self.px(24.0))
+        Rect::new(p.x + self.px(8.0), top, p.w - self.px(16.0), self.px(26.0))
     }
 
     pub(super) fn side_list_rect(&self) -> Rect {
