@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.0-beta.13
+
+Restored comfortable typography and chrome sizing on high-DPI displays, added a user UI scale setting, and persisted window size and maximized state across restarts.
+
+- **Restored default scale & readability:** raised default `type_scale` from `0.92` back to `1.04`, restored comfortable commit list, details header, ref chip, sidebar and toolbar text sizes, and brought bar/row heights back up (`top_bar_h` 44 px, `tab_bar_h` 30 px, `row_h` / `side_row_h` 25 px, `status_bar_h` 24 px).
+- **UI scale setting & zoom shortcuts:** Settings → Appearance → **UI scale** (`90%`, `100%`, `110%`, `125%`, `140%`) and `Ctrl+=` / `Ctrl+-` / `Ctrl+0` scale text, icons and chrome uniformly on top of the display's DPI.
+- **Persistent window size & larger first-run default:** ffwd now remembers its logical window size and maximized state in `state.toml`, and picks a monitor-proportioned default (~78% × 80% of the primary screen, clamped cleanly) on first launch instead of always opening at 1440×900.
+- **DPI & startup polish:** synced the pre-font startup chrome placeholder to active metrics so bars no longer jump on first paint, kept the drawing surface sized if the client area changes before first paint, and dropped cached glyphs from prior scale factors when DPI or UI scale changes.
+
 ## 0.2.0-beta.12
 
 Cleaner contrast, a calmer layout, and a fix for sidebar view selection across tab switches and reloads.

@@ -14,6 +14,8 @@ use super::*;
 pub enum Row {
     /// System, dark or light (FF-57).
     Theme,
+    /// User UI scale multiplier on top of display DPI (FF-66).
+    UiScale,
     /// Where the views sit: rail, tabs, list or icon bar (FF-57).
     Sidebar,
     Layout,
@@ -83,10 +85,10 @@ struct Section {
 const SECTIONS: &[Section] = &[
     Section {
         nav: "Appearance",
-        about: "How ffwd looks: its theme, and where the commit details go.",
+        about: "How ffwd looks: its theme, UI scale, and where the commit details go.",
         glyph: Glyph::Expand,
         agents: false,
-        rows: &[Row::Theme, Row::Sidebar, Row::Layout],
+        rows: &[Row::Theme, Row::UiScale, Row::Sidebar, Row::Layout],
     },
     Section {
         nav: "Updates",
@@ -207,6 +209,7 @@ impl Row {
     fn label(self) -> &'static str {
         match self {
             Row::Theme => "Theme",
+            Row::UiScale => "UI scale",
             Row::Sidebar => "Views",
             Row::Layout => "Commit details",
             Row::Updates => "Automatic updates",
@@ -257,6 +260,7 @@ impl Row {
     fn hint(self) -> &'static str {
         match self {
             Row::Theme => "System follows your computer's light or dark mode, also when it changes.",
+            Row::UiScale => "Scales text, icons and chrome on top of your display's DPI (Ctrl+= / Ctrl+- / Ctrl+0).",
             Row::Sidebar => {
                 "How Changes, History, Files, Activity, Reflog and Agents are offered: a rail of icons at the left edge, tabs over the content, a list in the sidebar or a bar of icons."
             }
@@ -386,6 +390,7 @@ impl Row {
     fn choices(self) -> &'static [&'static str] {
         match self {
             Row::Theme => &["System", "Dark", "Light"],
+            Row::UiScale => &["90%", "100%", "110%", "125%", "140%"],
             Row::Sidebar => &["Rail", "Tabs", "List", "Icon bar"],
             Row::Layout => &["Below the history", "Beside the history"],
             Row::Updates => &["On", "Off"],
@@ -915,6 +920,10 @@ impl Ui {
                 Some("light") => 2,
                 _ => 0,
             },
+            Row::UiScale => {
+                let cur = self.ui_scale_pct();
+                UI_SCALES.iter().enumerate().min_by_key(|&(_, &p)| p.abs_diff(cur)).map_or(1, |(i, _)| i)
+            }
             Row::Sidebar => self.side_style() as usize,
             Row::Layout => (self.layout == DetailsLayout::Beside) as usize,
             Row::Updates => (self.sget("update.check") == Some("false")) as usize,
@@ -972,6 +981,7 @@ impl Ui {
                 self.sset("ui.theme", ["system", "dark", "light"][i.min(2)]);
                 self.apply_theme();
             }
+            Row::UiScale => self.set_ui_scale_pct(UI_SCALES[i.min(UI_SCALES.len() - 1)]),
             Row::Sidebar => self.set_side_style(super::SideStyle::KEYS[i.min(3)]),
             Row::Layout => self.set_layout(if i == 1 { DetailsLayout::Beside } else { DetailsLayout::Below }),
             Row::Updates => self.sset("update.check", if i == 1 { "false" } else { "true" }),

@@ -208,6 +208,24 @@ impl Settings {
     pub fn set_list(&mut self, key: &str, items: &[String]) {
         self.set_string(key, &items.join("|"));
     }
+
+    /// Writes several raw TOML values to `state.toml` synchronously under
+    /// `WRITER`. Only for shutdown after the event loop has exited.
+    pub fn save_state_batch_sync(entries: &[(&str, &str)]) {
+        let Some(p) = state_path() else { return };
+        let _guard = WRITER.lock();
+        let mut text = std::fs::read_to_string(&p).unwrap_or_default();
+        for &(key, raw_value) in entries {
+            text = rewrite(&text, key, raw_value);
+        }
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = p.with_extension("toml.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
 }
 /// `text` without the line of `key`; everything else is kept.
 fn remove_line(text: &str, key: &str) -> String {

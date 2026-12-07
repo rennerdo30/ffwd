@@ -173,7 +173,7 @@ impl Ui {
 
     /// Lays the window out again after a border moved.
     fn relayout(&mut self) {
-        self.resize(self.w, self.h, self.s);
+        self.resize(self.w, self.h, self.dpi_scale);
         self.damage.full = true;
     }
 

@@ -15,7 +15,7 @@ param(
     [string]$Only = "",
     [ValidateSet("both", "dark", "light")]
     [string]$Themes = "both",
-    [string]$Size = "1600x1000",
+    [string]$Size = "1920x1200",
     [string]$Scale = "1.25",
     [string]$Tokens = "",
     [switch]$Audit,

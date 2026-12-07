@@ -3,7 +3,7 @@
 //!   ffwd [repo]                       open a window
 //!   ffwd [repo] --snapshot out.png    render the real UI offscreen, no window
 //!       [--demo] [--tokens file.toml] [--audit [out.json]]
-//!       [--size 1600x1000] [--scale 1.25] [--select N] [--focus files|diff] [--palette "query"]
+//!       [--size 1920x1200] [--scale 1.25] [--select N] [--focus files|diff] [--palette "query"]
 //!   ffwd --snapshot-ui <dir>          render all demo screens (dark + light) in one process
 //!       [--only <filter>] [--themes dark|light|both] [--tokens file.toml] [--audit [out.json]]
 //!   ffwd --serve [port]               persistent headless TCP UI server for live iteration
@@ -133,7 +133,7 @@ fn parse_args() -> Result<Args, String> {
         audit: None,
         serve_port: None,
         smoke: false,
-        size: (1600, 1000),
+        size: (1920, 1200),
         scale: None,
         select: None,
         focus: None,
