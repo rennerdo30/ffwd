@@ -14,11 +14,19 @@ Download from [Releases](https://github.com/rennerdo30/ffwd/releases).
 
 Builds are not signed yet, so SmartScreen warns on the first run (More info → Run anyway).
 
-## macOS and Linux
+## macOS
 
-Unpack `ffwd-<version>-macos-aarch64.tar.gz` or `ffwd-<version>-linux-x86_64.tar.gz` and run `ffwd`.
-- On macOS, the first start of an unsigned app needs right-click → Open.
-- These builds report updates with a link to the release page.
+- **Disk image (recommended):** open `ffwd-<version>-macos-arm64.dmg` and drag `ffwd.app` into `Applications` (or `~/Applications`).
+- **Installer package:** run `ffwd-<version>-macos-arm64.pkg` to install into `/Applications` or `~/Applications`.
+- **Portable zip / tarball:** unpack `ffwd-<version>-macos-arm64.zip` (for `ffwd.app`) or `ffwd-<version>-macos-aarch64.tar.gz` (bare CLI/GUI binary).
+- **In-app updates:** a `ffwd.app` copy in `/Applications` or `~/Applications` updates itself in place from `ffwd-<version>-macos-arm64.zip` after verifying `SHA256SUMS.txt` and its bundle signature. Portable copies and copies outside `Applications` report updates with a link to the release page.
+- **Unsigned builds:** until Apple Developer ID signing and notarization are enabled, the first start of an unsigned app needs right-click → Open (or System Settings → Privacy & Security → Open Anyway).
+- **Uninstall:** move `ffwd.app` to the Trash. Your settings in `~/Library/Application Support/ffwd` stay.
+
+## Linux
+
+Unpack `ffwd-<version>-linux-x86_64.tar.gz` and run `ffwd`.
+- Linux builds report updates with a link to the release page.
 
 ffwd needs Git (`git` on PATH).
 

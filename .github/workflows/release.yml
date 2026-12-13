@@ -110,9 +110,22 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  macos:
+    name: macOS app, dmg and pkg
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      verify_tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      config: installer/macos.json
+      arch: arm64
+      formats: app,zip,dmg,pkg
+      cargo_about_version: '0.9.3'
+      artifact_name: macos-arm64
+    secrets: inherit
+
   draft:
     name: draft release (owner publishes)
-    needs: [windows, unix]
+    needs: [windows, unix, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -141,8 +154,10 @@ jobs:
           awk -v v="$version" '$0 ~ "^## "v"[[:space:]]*$" {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md || true
           {
             echo
-            echo "**Install:** Windows: run the setup (per user, no admin rights). macOS and Linux: unpack the archive."
-            echo "Installed copies update themselves; every download is checked against SHA256SUMS.txt."
+            echo "**Install (Windows):** run ffwd-$version-setup.exe (per user, no admin rights) or unpack the zip."
+            echo "**Install (macOS, Apple Silicon):** open ffwd-$version-macos-arm64.dmg and drag ffwd.app to Applications, run ffwd-$version-macos-arm64.pkg, or unpack ffwd-$version-macos-arm64.zip."
+            echo "**Install (Linux):** unpack ffwd-$version-linux-x86_64.tar.gz."
+            echo "Installed copies on Windows and macOS (in Applications or ~/Applications) update themselves; every download is checked against SHA256SUMS.txt."
           } >> notes.md
           flags=(--draft --verify-tag --title "ffwd $RELEASE_TAG" --notes-file notes.md)
           case "$RELEASE_TAG" in *-*) flags+=(--prerelease) ;; esac

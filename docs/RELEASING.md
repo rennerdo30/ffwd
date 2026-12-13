@@ -30,14 +30,18 @@ There is one version for the whole workspace: `version` under `[workspace.packag
    - Windows:
      - builds `ffwd-<version>-setup.exe` (per-user NSIS 3.13 setup) and `ffwd-<version>-windows-x64.zip`;
      - runs the installer lifecycle test on the disposable runner: install, reinstall, a running ffwd blocks setup, uninstall leaves nothing.
-   - macOS (Apple silicon) and Linux (x86_64): builds `ffwd-<version>-<os>-<arch>.tar.gz`.
+   - macOS (Apple silicon):
+     - builds `ffwd.app`, `ffwd-<version>-macos-arm64.zip`, `ffwd-<version>-macos-arm64.dmg`, and `ffwd-<version>-macos-arm64.pkg` via `scripts/package-macos.py` and `installer/macos.json`;
+     - runs the macOS installer lifecycle verification (`scripts/test-macos-installer.py`) on the disposable runner: checksums, bundle metadata/signature/`--version`, DMG mount + `/Applications` symlink + install + uninstall, ZIP extraction parity, and PKG payload verification;
+     - also builds `ffwd-<version>-macos-aarch64.tar.gz` for bare-binary installs.
+   - Linux (x86_64): builds `ffwd-<version>-linux-x86_64.tar.gz`.
    - Every package carries `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt` (cargo-about, `about.toml`).
    - It writes one `SHA256SUMS.txt` over all packages and creates a **draft** release with the changelog section as notes.
    - Rerunning it (Actions → release → Run workflow, with the tag) refreshes a draft and never touches a published release.
 4. **The owner reviews the draft and publishes it.** Only then do installed copies see the update.
 5. **crates.io** (optional, with the owner's yes; below).
 
-The setup's file name `ffwd-<version>-setup.exe` and `SHA256SUMS.txt` are the contract with the in-app updater; keep both names.
+The Windows setup name `ffwd-<version>-setup.exe`, the macOS app archive name `ffwd-<version>-macos-<arch>.zip`, and `SHA256SUMS.txt` are the contract with the in-app updater; keep them.
 
 ## crates.io
 
@@ -65,22 +69,22 @@ The setup's file name `ffwd-<version>-setup.exe` and `SHA256SUMS.txt` are the co
 
 ## Updates in the app
 
-Updates need two things: a **published** release (drafts are invisible) and a copy **installed by the setup**. Development builds (`cargo run`, `scripts\run.bat`) never update; `Ctrl+K` → **Check for updates** says so, and in an installed copy it checks right away.
+Updates need two things: a **published** release (drafts are invisible) and an **installed copy** (`%LOCALAPPDATA%\Programs\ffwd` on Windows; `/Applications/ffwd.app` or `~/Applications/ffwd.app` on macOS). Development builds (`cargo run`, `scripts\run.bat`) never update; `Ctrl+K` → **Check for updates** says so, and in an installed copy it checks right away.
 
 - An installed copy checks once after its first frame, at most once a day. The check runs on a worker thread.
-- A found update shows in the status bar. `Ctrl+Shift+U` (or "Install update" in `Ctrl+K`) installs it:
-  1. ffwd downloads the setup and `SHA256SUMS.txt` into a fresh temporary folder;
-  2. it checks the setup's SHA-256 and runs the setup only on a match, with `/S /UPDATE`;
-  3. ffwd closes, and the setup waits for it, installs and starts ffwd again.
+- A found update shows in the status bar. `Ctrl+Shift+U` (`Cmd+Shift+U` on macOS, or "Install update" in `Ctrl+K`) installs it:
+  1. ffwd downloads the platform package (`ffwd-<version>-setup.exe` on Windows; `ffwd-<version>-macos-<arch>.zip` on macOS) and `SHA256SUMS.txt` into a fresh temporary folder;
+  2. it checks the package's SHA-256 (and on macOS unpacks with `ditto`, verifies `CFBundleIdentifier` and `codesign --verify --strict --deep`) and starts the detached updater handoff only on a match;
+  3. ffwd closes, and the Windows setup (`/S /UPDATE`) or macOS helper atomically installs/swaps the bundle (with rollback on error) and starts ffwd again.
 - **Channels:** a prerelease build follows **beta** (newest published release, prerelease or stable); a stable build follows **stable**.
-- **Settings** (`%APPDATA%\ffwd\settings.toml`):
+- **Settings** (`%APPDATA%\ffwd\settings.toml` on Windows, `~/Library/Application Support/ffwd/settings.toml` on macOS):
   ```toml
   [update]
   check = true          # false: no checks
   channel = "stable"    # or "beta"; omitted: follows the running version
   ```
 - **No check at all** in debug builds, with `FFWD_NO_UPDATE` set, in `--snapshot` and `--smoke` runs.
-- **Report only:** portable copies (zip, tar.gz) and copies outside `%LOCALAPPDATA%\Programs\ffwd` only name the release page.
+- **Report only:** portable copies (zip, tar.gz), Linux builds, and copies outside `%LOCALAPPDATA%\Programs\ffwd` or `Applications/ffwd.app` only name the release page.
 - **Fetched URLs:** only GitHub's API for `rennerdo30/ffwd` and its release downloads, over HTTPS.
   - Windows: WinHTTP, so the system proxy settings apply.
   - Elsewhere: the system `curl`.
@@ -94,7 +98,10 @@ Updates need two things: a **published** release (drafts are invisible) and a co
 
 ## Building the packages locally
 
-`scripts\package.bat` builds the release binary, the setup, the zip and `SHA256SUMS.txt` into `artifacts\installer`.
-- **NSIS:** it uses the portable NSIS 3.13 at `E:/Development/_cache/tools/nsis-3.13/`; `scripts/fetch-nsis.ps1` downloads the pinned ZIP elsewhere.
-- **Notices:** without cargo-about it writes a placeholder notice. Release builds always generate the real one in CI.
-- **Never run `scripts/test-installer.ps1` on a real PC.** It installs and uninstalls for the current user, and refuses to run outside GitHub Actions.
+- **Windows:** `scripts\package.bat` builds the release binary, the setup, the zip and `SHA256SUMS.txt` into `artifacts\installer`.
+  - **NSIS:** it uses the portable NSIS 3.13 at `E:/Development/_cache/tools/nsis-3.13/`; `scripts/fetch-nsis.ps1` downloads the pinned ZIP elsewhere.
+  - **Never run `scripts/test-installer.ps1` on a real PC.** It installs and uninstalls for the current user, and refuses to run outside GitHub Actions.
+- **macOS:** `python3 scripts/package-macos.py --config installer/macos.json` builds `ffwd.app`, `.zip`, `.dmg`, `.pkg`, and `SHA256SUMS.txt` into `artifacts/macos`.
+  - Verify locally in an isolated sandbox with `python3 scripts/test-macos-installer.py --config installer/macos.json --dist artifacts/macos --version <ver> --arch arm64 --sandbox-dir /tmp/ffwd-macos-test`.
+  - Optional signing/notarization uses `--sign-identity`, `--installer-sign-identity`, and `--notarize` (or the matching GitHub Actions secrets in `.github/workflows/macos-package.yml`).
+- **Notices:** without `cargo-about` both packagers write a placeholder notice. Release builds always generate the real one in CI.

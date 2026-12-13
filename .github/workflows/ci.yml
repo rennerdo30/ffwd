@@ -56,6 +56,14 @@ jobs:
           $null = $toml -match '(?m)^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"'
           $v = $Matches[1]
           ./scripts/test-installer.ps1 -Setup (Resolve-Path "artifacts/installer/ffwd-$v-setup.exe") -Version $v
+  macos-package:
+    name: macOS app and installers
+    uses: ./.github/workflows/macos-package.yml
+    with:
+      config: installer/macos.json
+      arch: arm64
+      formats: app,zip,dmg,pkg
+      artifact_name: ffwd-macos-arm64
   crates:
     name: crates.io packages (check only)
     runs-on: ubuntu-latest

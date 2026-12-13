@@ -1,0 +1,35 @@
+{
+  "app_name": "ffwd",
+  "display_name": "ffwd",
+  "binary_name": "ffwd",
+  "archive_prefix": "ffwd",
+  "bundle_id": "dev.renner.ffwd",
+  "min_macos": "14.0",
+  "category": "public.app-category.developer-tools",
+  "cargo_package": "ffwd",
+  "version_args": ["--version"],
+  "version_output_template": "ffwd {version}",
+  "formats": ["app", "zip", "dmg", "pkg"],
+  "icon": {
+    "name": "ffwd",
+    "generator": ["{binary}", "--icon-png", "{output}", "{size}"]
+  },
+  "licenses": {
+    "files": ["LICENSE"],
+    "about_template": "about.hbs"
+  },
+  "info_plist": {
+    "NSHighResolutionCapable": true,
+    "NSSupportsAutomaticGraphicsSwitching": true
+  },
+  "dmg": {
+    "volume_name": "{app_name} {version}",
+    "include_license": true
+  },
+  "pkg": {
+    "identifier": "dev.renner.ffwd.pkg",
+    "install_location": "/Applications",
+    "allow_current_user_home": true,
+    "allow_local_system": true
+  }
+}

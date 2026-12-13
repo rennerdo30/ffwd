@@ -186,7 +186,9 @@
             <li data-os="mac">
               <span class="asset-os">macOS</span>
               <span class="asset-links">
-                <a class="btn btn-small" data-asset="macos-aarch64.tar.gz" href="https://github.com/rennerdo30/ffwd/releases">Apple silicon</a>
+                <a class="btn btn-primary btn-small" data-asset="macos-arm64.dmg" href="https://github.com/rennerdo30/ffwd/releases">Apple silicon DMG</a>
+                <a class="btn btn-small" data-asset="macos-arm64.pkg" href="https://github.com/rennerdo30/ffwd/releases">PKG</a>
+                <a class="btn btn-small" data-asset="macos-arm64.zip" href="https://github.com/rennerdo30/ffwd/releases">App zip</a>
               </span>
             </li>
             <li data-os="linux">
@@ -196,7 +198,7 @@
               </span>
             </li>
           </ul>
-          <p class="dl-sub">The Windows installer needs no admin rights and adds a Start menu entry and an uninstaller; ffwd then updates itself. The builds are not signed yet, so the system warns on the first start. Check downloads against <a data-asset="SHA256SUMS.txt" href="https://github.com/rennerdo30/ffwd/releases">SHA256SUMS</a>; the <a href="https://github.com/rennerdo30/ffwd/blob/main/docs/INSTALL.md">installation guide</a> has the details.</p>
+          <p class="dl-sub">The Windows installer needs no admin rights and adds a Start menu entry and an uninstaller; on macOS, drag <code>ffwd.app</code> to Applications or run the PKG; installed copies on Windows and macOS update themselves. The builds are not signed yet, so the system warns on the first start. Check downloads against <a data-asset="SHA256SUMS.txt" href="https://github.com/rennerdo30/ffwd/releases">SHA256SUMS</a>; the <a href="https://github.com/rennerdo30/ffwd/blob/main/docs/INSTALL.md">installation guide</a> has the details.</p>
         </div>
         <div class="dl">
           <h3>Build from source</h3>

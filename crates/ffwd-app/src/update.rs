@@ -22,19 +22,12 @@ fn data_dir() -> Option<PathBuf> {
     d
 }
 
-/// Whether this copy was installed by the ffwd setup (and so can update
-/// itself). Portable copies and development builds only report updates.
+/// Whether this copy was installed by the ffwd setup (Windows) or as an app
+/// bundle in `/Applications/ffwd.app` or `~/Applications/ffwd.app` (macOS)
+/// and so can update itself. Portable copies and development builds only report
+/// updates.
 pub fn installed() -> bool {
-    #[cfg(windows)]
-    {
-        let (Ok(exe), Some(local)) = (std::env::current_exe(), std::env::var_os("LOCALAPPDATA")) else {
-            return false;
-        };
-        let dir = PathBuf::from(local).join("Programs").join("ffwd");
-        exe.parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy()))
-    }
-    #[cfg(not(windows))]
-    false
+    ffwd_update::is_installed_copy()
 }
 
 /// Whether this copy was built by `cargo install`: it sits in Cargo's `bin`
@@ -125,38 +118,24 @@ pub fn spawn_check(policy: Policy, done: impl FnOnce(Result<Outcome, String>) + 
     });
 }
 
-/// Downloads, verifies and starts the setup. Called on a worker. On `Ok`
-/// the caller closes ffwd; the setup waits for it, installs and restarts it.
+/// Downloads, verifies and starts the update handoff. Called on a worker. On
+/// `Ok` the caller closes ffwd; the Windows setup or macOS bundle updater waits
+/// for it, installs and restarts it.
 fn install(c: &Candidate) -> Result<(), String> {
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Err(format!("To update, {}", manual_update(&c.version)))
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         if !installed() {
-            return Err(format!("This copy was not installed by the setup; {}", manual_update(&c.version)));
+            if from_cargo() {
+                return Err(format!("To update, {}", manual_update(&c.version)));
+            }
+            return Err(ffwd_update::not_installed_message());
         }
         let setup = ffwd_update::download_verified(c).map_err(|e| e.to_string())?;
-        // A fresh folder per attempt: never runs a file someone else placed.
-        let nonce = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let dir = std::env::temp_dir().join(format!("ffwd-update-{}-{nonce}", std::process::id()));
-        std::fs::create_dir(&dir).map_err(|e| format!("could not create the download folder: {e}"))?;
-        let path = dir.join(ffwd_update::setup_name(&c.version));
-        std::fs::write(&path, &setup).map_err(|e| format!("could not save the setup: {e}"))?;
-        // Re-check what is on disk right before running it.
-        let on_disk = std::fs::read(&path).map_err(|e| e.to_string())?;
-        if ffwd_update::sha256_hex(&on_disk) != ffwd_update::sha256_hex(&setup) {
-            return Err("the saved setup changed on disk, so it was not run".into());
-        }
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        std::process::Command::new(&path)
-            .args(["/S", "/UPDATE"])
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-            .spawn()
-            .map_err(|e| format!("could not start the setup: {e}"))?;
+        ffwd_update::launch_setup(&setup, &c.version).map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -171,7 +150,8 @@ pub fn spawn_install(c: Candidate, done: impl FnOnce(Result<(), String>) + Send 
 /// What the status bar says about an available update.
 pub fn notice(version: &Version) -> String {
     if installed() {
-        format!("ffwd {version} is available · Ctrl+Shift+U to install")
+        let shortcut = if cfg!(target_os = "macos") { "Cmd+Shift+U" } else { "Ctrl+Shift+U" };
+        format!("ffwd {version} is available · {shortcut} to install")
     } else if from_cargo() {
         format!("ffwd {version} is available · {}", cargo_command(version))
     } else {
