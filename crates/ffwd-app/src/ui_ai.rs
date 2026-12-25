@@ -9,6 +9,7 @@ use super::*;
 use crate::text_area::TextArea;
 use changes_view::CFocus;
 use ffwd_ai::{Endpoint, Message};
+use ffwd_core::git::PATTERNS;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The most staged diff sent.
@@ -73,7 +74,7 @@ pub fn prepare(git: &Git) -> Prepared {
     }
     let excluded: Vec<String> = files.iter().filter(|f| ffwd_ai::is_secret_path(f)).cloned().collect();
     let mut args: Vec<String> =
-        ["diff", "--cached", "--no-color", "--no-ext-diff", "-U3", "--", "."].iter().map(|s| s.to_string()).collect();
+        [PATTERNS, "diff", "--cached", "--no-color", "--no-ext-diff", "-U3", "--", "."].map(String::from).to_vec();
     args.extend(excluded.iter().map(|f| format!(":(exclude,literal){f}")));
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let diff = git.output_limited(&refs, MAX_DIFF).map_err(|e| e.to_string())?;

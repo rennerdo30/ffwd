@@ -382,7 +382,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             R::Revert(_) => Glyph::Revert,
             R::Reset(..) => Glyph::Reset,
             R::Abort(_) => Glyph::Close,
-            R::StashSave(..) => Glyph::Stash,
+            R::StashSave(..) | R::StashFiles(..) => Glyph::Stash,
             R::StashApply(..) => Glyph::Pull,
             R::RemoteAdd(..) => Glyph::Plus,
             R::RemoteSetUrl(..) => Glyph::Link,
@@ -410,7 +410,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::Name(n) => Some(match n {
             N::CreateBranch { .. } => Glyph::Branch,
             N::CreateTag { .. } => Glyph::Tag,
-            N::StashSave => Glyph::Stash,
+            N::StashSave | N::StashFiles { .. } => Glyph::Stash,
             N::AddRemoteUrl | N::AddRemoteName { .. } | N::AddSubmoduleUrl | N::AddSubmodulePath { .. } => Glyph::Plus,
             N::RemoteUrl { .. } | N::SetUpstream { .. } => Glyph::Link,
             N::MoveSubmodule { .. } => Glyph::Folder,
@@ -437,7 +437,10 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::TabColor(_, Some(c)) => super::TAB_COLORS.get(*c as usize).map(|t| Glyph::Swatch(t.1)),
         M::TabColor(_, None) => Some(Glyph::Close),
         M::DiffShowWs(_) => Some(Glyph::Text),
-        M::CompareMark(_) | M::SidePick(_) | M::SidePickAll(_) => Some(Glyph::Check),
+        M::PickFiles(v) if v.is_empty() => Some(Glyph::Close),
+        M::CompareMark(_) | M::SidePick(_) | M::SidePickAll(_) | M::PickFiles(_) | M::PickAllFiles => {
+            Some(Glyph::Check)
+        }
         M::SidePickClear => Some(Glyph::Close),
         M::Scope(false) => Some(Glyph::Commit),
         M::Scope(true) => Some(Glyph::Branch),

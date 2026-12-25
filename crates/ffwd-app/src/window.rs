@@ -312,6 +312,8 @@ impl App {
         let ctrl = self.mods.control_key() || self.mods.super_key();
         let k = match &ev.logical_key {
             WKey::Named(n) => match n {
+                NamedKey::ArrowUp if self.mods.shift_key() => Some(Key::ShiftUp),
+                NamedKey::ArrowDown if self.mods.shift_key() => Some(Key::ShiftDown),
                 NamedKey::ArrowUp => Some(Key::Up),
                 NamedKey::ArrowLeft => Some(Key::Left),
                 NamedKey::ArrowRight => Some(Key::Right),

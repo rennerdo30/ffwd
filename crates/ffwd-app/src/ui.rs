@@ -37,6 +37,8 @@ pub use activity_view::Entry as ActivityEntry;
 #[path = "ui_ai.rs"]
 mod ai_view;
 pub use ai_view::Prepared as AiPrepared;
+#[path = "ui_filepick.rs"]
+mod file_pick;
 #[path = "ui_files.rs"]
 mod files_view;
 #[path = "ui_rebase.rs"]
@@ -122,6 +124,10 @@ pub enum Focus {
 pub enum Key {
     Up,
     Down,
+    /// Shift+Up and Shift+Down: pick several files in Local Changes, the
+    /// same as Up and Down everywhere else.
+    ShiftUp,
+    ShiftDown,
     PageUp,
     PageDown,
     Home,
@@ -2231,6 +2237,11 @@ impl Ui {
     // ---------------------------------------------------------------- input
 
     pub fn key(&mut self, k: Key) {
+        let k = match k {
+            Key::ShiftUp if !self.files_have_keys() => Key::Up,
+            Key::ShiftDown if !self.files_have_keys() => Key::Down,
+            k => k,
+        };
         if self.dialog.is_some() {
             return self.dialog_key(k);
         }
@@ -5451,6 +5462,9 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
 #[cfg(test)]
 #[path = "ui_discard_tests.rs"]
 mod discard_tests;
+#[cfg(test)]
+#[path = "ui_filepick_tests.rs"]
+mod file_pick_tests;
 #[cfg(test)]
 #[path = "ui_repaint_tests.rs"]
 mod repaint_tests;

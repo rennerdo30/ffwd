@@ -303,6 +303,48 @@ fn inputs_repaint_what_they_change_3() {
     check_inputs(2);
 }
 
+/// Picking several files repaints the lists, their headers and the diff.
+#[test]
+fn picking_files_repaints_what_it_changes() {
+    use changes_view::CHit;
+    use ffwd_core::changes::Side;
+    let mut bad = Vec::new();
+    let Some(mut ui) = demo_ui("list") else { return };
+    assert_eq!(demo::apply_screen(&mut ui, "changes"), Ok(false));
+    let mut px = vec![0u32; W * H];
+    ui.paint(&mut Canvas::new(&mut px, W, H), true);
+    let mut step = |ui: &mut Ui, what: String| {
+        if let Some(r) = stale(ui, &mut px) {
+            bad.push(format!("{what} leaves {r}"));
+        }
+    };
+    let row = |ui: &Ui, side: Side, i: usize| {
+        let r = ui.r.changes.hits.iter().find(|h| h.1 == CHit::Row(side, i)).unwrap().0;
+        (r.x + r.w / 2, r.y + r.h / 2)
+    };
+    let clicks = [(0, false, false), (1, true, false), (2, true, false), (1, true, false), (0, false, true)];
+    for (i, ctrl, shift) in clicks.into_iter().chain([(2, false, true), (1, false, false)]) {
+        let (x, y) = row(&ui, Side::Unstaged, i);
+        ui.click_mods = (ctrl, shift);
+        ui.click(x, y);
+        step(&mut ui, format!("click on {i}, ctrl {ctrl}, shift {shift}"));
+    }
+    let keys = [Key::ShiftDown, Key::ShiftUp, Key::Ctrl('a'), Key::Esc, Key::Ctrl('a'), Key::Down, Key::Ctrl('a')];
+    for key in keys {
+        ui.key(key);
+        step(&mut ui, format!("{key:?}"));
+    }
+    ui.r.git = Some(Git { root: PathBuf::from("/demo/ffwd") });
+    let (x, y) = row(&ui, ui.r.changes.side, 0);
+    ui.right_click(x, y);
+    step(&mut ui, "the menu".into());
+    assert!(ui.menu.is_some());
+    ui.key(Key::Esc);
+    step(&mut ui, "closing the menu".into());
+    assert!(!ui.r.changes.multi.is_empty(), "Esc in the menu keeps the selection");
+    assert_none(bad);
+}
+
 /// Hovering a hunk's button repaints only that button. The click that
 /// follows must still act on the hunk it points at, unified and side by side.
 #[test]

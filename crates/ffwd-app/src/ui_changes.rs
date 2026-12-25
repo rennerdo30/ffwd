@@ -50,8 +50,8 @@ pub enum CHit {
 
 /// What a confirmed discard throws away.
 #[derive(Clone, PartialEq)]
-enum Armed {
-    File(String),
+pub(super) enum Armed {
+    Files(Vec<String>),
     Parts(Box<Entry>, Vec<Part>),
 }
 
@@ -70,6 +70,10 @@ pub struct Changes {
     ignored: Vec<Entry>,
     pub side: Side,
     pub sel: usize,
+    /// Several files picked on `side` (ui_filepick.rs): none, or at least 2.
+    pub multi: std::collections::BTreeSet<String>,
+    /// The file a Shift+click range starts at.
+    pub pick_from: Option<String>,
     tops: [usize; 2],
     pub diff: Option<Box<FileDiff>>,
     /// The diff's overview strip and scrollbar, as last painted.
@@ -116,6 +120,8 @@ impl Default for Changes {
             ignored: Vec::new(),
             side: Side::Unstaged,
             sel: 0,
+            multi: std::collections::BTreeSet::new(),
+            pick_from: None,
             tops: [0, 0],
             diff: None,
             in_progress: None,
@@ -340,6 +346,7 @@ impl Ui {
     }
 
     pub(super) fn on_changes(&mut self, r: Result<WorkStatus, String>) {
+        let was = self.r.changes.side;
         let keep = self.selected_entry().map(|e| e.path);
         match r {
             Ok(mut st) => {
@@ -380,6 +387,7 @@ impl Ui {
                         c.sel = c.sel.min(n - 1);
                     }
                 }
+                self.prune_picks(was);
                 self.request_change_diff();
             }
             Err(e) => self.r.changes.error = Some(format!("Could not read the working tree: {e}")),
@@ -478,14 +486,19 @@ impl Ui {
         self.changes_dirty();
     }
 
-    /// Stages or unstages the selected file.
     /// The file menu's Stage / Unstage.
     pub(super) fn toggle_selected_change(&mut self) {
         self.toggle_selected();
     }
 
+    /// Stages or unstages the picked files, or the selected one.
     fn toggle_selected(&mut self) {
-        let Some(e) = self.selected_entry() else { return };
+        let all = self.acting_files();
+        let v: Vec<Entry> = all.iter().filter(|e| !e.ignored() && !e.conflicted).cloned().collect();
+        if !v.is_empty() {
+            return self.move_files(&v);
+        }
+        let Some(e) = all.into_iter().next() else { return };
         if e.ignored() {
             return self.set_notice(format!("{} is ignored: it isn't part of the repository.", e.path));
         }
@@ -493,29 +506,37 @@ impl Ui {
             // Staging it now would mark the markers as the resolution.
             self.r.changes.focus = CFocus::Diff;
             self.changes_dirty_all();
-            return self.set_notice(
+            self.set_notice(
                 "Resolve the conflicts first (o, t, b on each), or take one side for the whole file.".into(),
             );
         }
-        let p = vec![e.path.to_string()];
+    }
+
+    /// Stages files of the unstaged side, or unstages staged ones.
+    fn move_files(&mut self, v: &[Entry]) {
+        let (n, paths) = (v.len(), file_pick::git_paths(v));
         if self.r.changes.side == Side::Unstaged {
-            self.run_change_op(crate::work::ChangeOp::Stage(p), "Staging");
+            self.run_change_op(crate::work::ChangeOp::Stage(paths, n), "Staging");
         } else {
-            self.run_change_op(crate::work::ChangeOp::Unstage(p), "Unstaging");
+            self.run_change_op(crate::work::ChangeOp::Unstage(paths, n), "Unstaging");
         }
     }
 
+    /// The button of a list's header: all of its files, or the picked ones.
     pub(super) fn stage_all(&mut self, stage: bool) {
         let side = if stage { Side::Unstaged } else { Side::Staged };
-        let paths: Vec<String> =
-            self.side_list(side).iter().filter(|e| !e.conflicted).map(|e| e.path.to_string()).collect();
-        if paths.is_empty() {
+        if self.picked_on(side) > 0 {
+            return self.toggle_selected();
+        }
+        let v: Vec<Entry> = self.side_list(side).into_iter().filter(|e| !e.conflicted && !e.ignored()).collect();
+        if v.is_empty() {
             return;
         }
+        let (n, paths) = (v.len(), file_pick::git_paths(&v));
         if stage {
-            self.run_change_op(crate::work::ChangeOp::Stage(paths), "Staging");
+            self.run_change_op(crate::work::ChangeOp::Stage(paths, n), "Staging");
         } else {
-            self.run_change_op(crate::work::ChangeOp::Unstage(paths), "Unstaging");
+            self.run_change_op(crate::work::ChangeOp::Unstage(paths, n), "Unstaging");
         }
     }
 
@@ -610,7 +631,7 @@ impl Ui {
 
     /// The first time asks, naming what goes; the same again within a few
     /// seconds, or the notice's button, does it (rule 8).
-    fn confirm_discard(&mut self, what: Armed, question: String) {
+    pub(super) fn confirm_discard(&mut self, what: Armed, question: String) {
         let armed = self.r.changes.armed.take();
         let again = armed.is_some_and(|(t, a)| t.elapsed().as_secs() < CONFIRM_SECS && a == what);
         self.r.changes.armed = Some((std::time::Instant::now(), what));
@@ -675,30 +696,16 @@ impl Ui {
         ));
     }
 
-    /// Delete on a file: the first press names what will be lost, the
-    /// second (within 4 s) discards it; Ctrl+Z puts it back (rule 8).
-    pub(super) fn discard_selected(&mut self) {
-        if self.r.changes.side != Side::Unstaged {
-            return self.set_notice("Discard works on unstaged changes; unstage first.".into());
-        }
-        let Some(e) = self.selected_entry() else { return };
-        if e.ignored() {
-            return self.set_notice(format!("{} is ignored: it isn't part of the repository.", e.path));
-        }
-        let path = e.path.to_string();
-        let what = if e.untracked() { "delete the new file" } else { "throw away the unstaged changes of" };
-        let question = format!("Discard? This will {what} {path}; Undo (Ctrl+Z) brings it back.");
-        self.confirm_discard(Armed::File(path), question);
-    }
-
     /// Does the discard that was asked about.
     pub(super) fn discard_now(&mut self) {
         let Some((_, what)) = self.r.changes.armed.take() else { return };
         match what {
-            Armed::File(path) => {
-                let list = self.side_list(Side::Unstaged);
-                if let Some(e) = list.iter().find(|e| *e.path == *path).cloned() {
-                    self.run_change_op(crate::work::ChangeOp::Discard(vec![e]), "Discarding");
+            Armed::Files(paths) => {
+                let paths: std::collections::HashSet<String> = paths.into_iter().collect();
+                let mut v = self.side_list(Side::Unstaged);
+                v.retain(|e| paths.contains(&*e.path) && !e.conflicted && !e.ignored());
+                if !v.is_empty() {
+                    self.run_change_op(crate::work::ChangeOp::Discard(v), "Discarding");
                 }
             }
             Armed::Parts(e, parts) => {
@@ -878,7 +885,15 @@ impl Ui {
         self.changes_dirty();
     }
 
+    /// Selects one file; several picked ones no longer are.
     pub(super) fn select_change(&mut self, side: Side, i: usize) {
+        self.r.changes.multi.clear();
+        self.r.changes.pick_from = None;
+        self.show_change(side, i);
+    }
+
+    /// Moves the cursor to a file and shows its diff.
+    pub(super) fn show_change(&mut self, side: Side, i: usize) {
         let n = self.side_len(side);
         if n == 0 {
             return;
@@ -1049,6 +1064,10 @@ impl Ui {
                             self.select_change(side, sel + 1);
                         }
                     }
+                    Key::ShiftUp => self.pick_change(side, sel.saturating_sub(1), true),
+                    Key::ShiftDown => self.pick_change(side, sel + 1, true),
+                    Key::Ctrl('a') => self.pick_all_changes(),
+                    Key::Esc if !self.r.changes.multi.is_empty() => self.clear_picks(),
                     Key::Home => self.select_change(side, 0),
                     Key::End => self.select_change(side, usize::MAX),
                     Key::PageUp => self.select_change(side, sel.saturating_sub(10)),
@@ -1153,6 +1172,18 @@ impl Ui {
         self.r.changes.hits.iter().position(|h| h.0.contains(x, y))
     }
 
+    /// The keys go to a file list of Local Changes, with nothing over it.
+    pub(super) fn files_have_keys(&self) -> bool {
+        self.r.changes_view
+            && matches!(self.r.changes.focus, CFocus::Unstaged | CFocus::Staged)
+            && !matches!(self.focus, Focus::Side | Focus::SideFilter)
+            && self.dialog.is_none()
+            && self.menu.is_none()
+            && self.palette.is_none()
+            && self.settings_view.is_none()
+            && self.agent_view.is_none()
+    }
+
     pub(super) fn change_hit_is_text(&self, i: usize) -> bool {
         matches!(self.r.changes.hits.get(i), Some((_, CHit::Subject | CHit::Desc)))
     }
@@ -1170,7 +1201,9 @@ impl Ui {
         }
         let hit = self.r.changes.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1);
         let in_diff = self.r.changes.focus == CFocus::Diff;
+        let (ctrl, shift) = std::mem::take(&mut self.click_mods);
         match hit {
+            Some(CHit::Row(side, i)) if ctrl || shift => self.pick_change(side, i, shift),
             Some(CHit::Row(side, i)) => {
                 if self.r.changes.side == side && self.r.changes.sel == i && self.double_click_on(x, y) {
                     self.toggle_selected();
@@ -1280,12 +1313,18 @@ impl Ui {
                 TEXT_2(),
                 self.pf(120.0),
             );
-            let count = if loading { "…".to_string() } else { n_side.to_string() };
-            self.te.draw(cv, ui, self.pf(11.5), e + self.pf(8.0), base, &count, TEXT_4(), self.pf(80.0));
-            // Stage all / Unstage all.
-            let (label, hit) =
-                if side == Side::Unstaged { ("Stage all", CHit::StageAll) } else { ("Unstage all", CHit::UnstageAll) };
-            let bw = self.te.measure(semi, self.pf(11.5), label) + self.pf(20.0);
+            let picked = self.picked_on(side);
+            let count = match (loading, picked) {
+                (true, _) => "…".to_string(),
+                (false, 0) => n_side.to_string(),
+                (false, k) => format!("{k} of {n_side} selected"),
+            };
+            self.te.draw(cv, ui, self.pf(11.5), e + self.pf(8.0), base, &count, TEXT_4(), self.pf(140.0));
+            // Stage all / Unstage all, or only the picked files.
+            let (verb, hit) =
+                if side == Side::Unstaged { ("Stage", CHit::StageAll) } else { ("Unstage", CHit::UnstageAll) };
+            let label = if picked > 0 { format!("{verb} {picked} files") } else { format!("{verb} all") };
+            let bw = self.te.measure(semi, self.pf(11.5), &label) + self.pf(20.0);
             let b = Rect::new(
                 head.right() - self.px(10.0) - bw as i32,
                 head.y + self.px(4.0),
@@ -1316,7 +1355,7 @@ impl Ui {
                     cv.fill_round(b, self.pf(5.0), CONTROL_HOVER());
                 }
                 let fg = if self.is_hot(hot) { TEXT() } else { TEXT_3() };
-                self.te.draw(cv, semi, self.pf(11.5), b.x as f32 + self.pf(10.0), base - self.pf(0.5), label, fg, bw);
+                self.te.draw(cv, semi, self.pf(11.5), b.x as f32 + self.pf(10.0), base - self.pf(0.5), &label, fg, bw);
                 hits.push((b, hit));
             }
             // Rows.
@@ -1346,14 +1385,22 @@ impl Ui {
                 let ry = list.y + (k - top) as i32 * rh;
                 let row = Rect::new(list.x + self.px(6.0), ry, list.w - self.px(12.0), rh);
                 let selected = self.r.changes.side == side && self.r.changes.sel == k;
+                let picked = picked > 0 && self.r.changes.multi.contains(&*en.path);
                 let focused = matches!(
                     (self.r.changes.focus, side),
                     (CFocus::Unstaged, Side::Unstaged) | (CFocus::Staged, Side::Staged)
                 );
                 if selected {
                     cv.fill_round(row, self.pf(6.0), if focused { BG_SELECT() } else { BG_SELECT_DIM() });
+                } else if picked {
+                    cv.fill_round(row, self.pf(6.0), BG_SELECT_DIM());
                 } else if self.change_hot(hits.len()) {
                     cv.fill_round(row, self.pf(6.0), BG_HOVER());
+                }
+                if picked {
+                    // An accent bar on the left edge, as in the sidebar.
+                    let bar = Rect::new(row.x, row.y + self.px(5.0), self.px(3.0).max(2), row.h - self.px(10.0));
+                    cv.fill_round(bar, self.pf(1.5), ACCENT());
                 }
                 let cy = ry as f32 + rh as f32 / 2.0;
                 let b = (cy + self.pf(4.5)).round();
@@ -1855,6 +1902,6 @@ impl Ui {
 }
 
 /// Whether `e` shows in `side`'s list.
-fn in_side(e: &Entry, side: Side) -> bool {
+pub(super) fn in_side(e: &Entry, side: Side) -> bool {
     if side == Side::Staged { e.in_staged() } else { e.in_unstaged() }
 }
