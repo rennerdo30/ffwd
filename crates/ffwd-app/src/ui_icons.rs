@@ -448,7 +448,8 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::Compare(..) => Some(Glyph::DiffTool),
         M::StageToggle(true) => Some(Glyph::Plus),
         M::StageToggle(false) => Some(Glyph::Undo),
-        M::Discard => Some(Glyph::Trash),
+        M::Discard | M::DiscardHunk(_) | M::DiscardLines => Some(Glyph::Trash),
+        M::ToggleHunk(_) => Some(Glyph::Changes),
         M::Ignore => Some(Glyph::Ignore),
         _ => None,
     }

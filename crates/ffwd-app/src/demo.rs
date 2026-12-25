@@ -24,6 +24,7 @@ use ffwd_core::{Commit, Oid};
 pub const SCREENS: &[&str] = &[
     "history",
     "changes",
+    "changes-picked",
     "diff-split",
     "conflict",
     "files",
@@ -481,6 +482,12 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         }
         "changes" => {
             populate_changes(ui, false);
+            Ok(false)
+        }
+        // Two lines picked, and the question before they are discarded.
+        "changes-picked" => {
+            populate_changes(ui, false);
+            ui.demo_pick_lines(&[4, 6]);
             Ok(false)
         }
         "conflict" => {

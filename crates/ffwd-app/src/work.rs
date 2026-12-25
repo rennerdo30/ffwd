@@ -471,10 +471,10 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
 pub enum ChangeOp {
     Stage(Vec<String>),
     Unstage(Vec<String>),
-    Hunk(Box<ffwd_core::changes::Entry>, ffwd_core::changes::Side, usize),
-    /// Chosen lines, as (hunk, body lines) per hunk.
-    Lines(Box<ffwd_core::changes::Entry>, ffwd_core::changes::Side, Vec<(usize, Vec<usize>)>),
+    /// Stage (from the unstaged side) or unstage hunks or lines.
+    Parts(Box<ffwd_core::changes::Entry>, ffwd_core::changes::Side, Vec<ffwd_core::changes::Part>),
     Discard(Vec<ffwd_core::changes::Entry>),
+    DiscardParts(Box<ffwd_core::changes::Entry>, Vec<ffwd_core::changes::Part>),
     Restore(ffwd_core::changes::Backup),
     Ignore(String),
     Commit(String, ffwd_core::changes::CommitOptions),
@@ -512,6 +512,17 @@ pub fn changes_load(git: Git, sink: &Sink) {
     });
 }
 
+/// "the hunk", "2 hunks", "3 lines": what a partial operation covers.
+fn what_of(parts: &[ffwd_core::changes::Part]) -> String {
+    let lines: usize = parts.iter().filter_map(|p| p.lines.as_ref()).map(Vec::len).sum();
+    match (lines, parts.len()) {
+        (0, 1) => "the hunk".into(),
+        (0, n) => format!("{n} hunks"),
+        (1, _) => "1 line".into(),
+        (n, _) => format!("{n} lines"),
+    }
+}
+
 impl ChangeOp {
     /// What the activity log calls it.
     pub fn title(&self) -> String {
@@ -519,11 +530,11 @@ impl ChangeOp {
         match self {
             ChangeOp::Stage(p) => format!("Stage {}", files(p.len())),
             ChangeOp::Unstage(p) => format!("Unstage {}", files(p.len())),
-            ChangeOp::Hunk(e, side, _) => {
+            ChangeOp::Parts(e, side, p) => {
                 let verb = if *side == ffwd_core::changes::Side::Unstaged { "Stage" } else { "Unstage" };
-                format!("{verb} a hunk of {}", e.path)
+                format!("{verb} {} of {}", what_of(p), e.path)
             }
-            ChangeOp::Lines(e, ..) => format!("Stage lines of {}", e.path),
+            ChangeOp::DiscardParts(e, p) => format!("Discard {} of {}", what_of(p), e.path),
             ChangeOp::Discard(v) => format!("Discard {}", files(v.len())),
             ChangeOp::Restore(_) => "Undo the discard".into(),
             ChangeOp::Ignore(p) => format!("Ignore {p}"),
@@ -542,23 +553,17 @@ pub fn changes_op(git: Git, op: ChangeOp, sink: &Sink) {
         let ((commit, result), ran) = ffwd_core::git::recording(|| match &op {
             ChangeOp::Stage(p) => (false, c::stage(&git, &refs(p)).map(|_| format!("Staged {}", count(p.len())))),
             ChangeOp::Unstage(p) => (false, c::unstage(&git, &refs(p)).map(|_| format!("Unstaged {}", count(p.len())))),
-            ChangeOp::Hunk(e, side, h) => (
+            ChangeOp::Parts(e, side, parts) => {
+                let verb = if *side == c::Side::Unstaged { "Staged" } else { "Unstaged" };
+                (false, c::toggle_parts(&git, e, *side, parts).map(|_| format!("{verb} {}", what_of(parts))))
+            }
+            ChangeOp::DiscardParts(e, parts) => (
                 false,
-                c::toggle_hunk(&git, e, *side, *h).map(|_| {
-                    if *side == c::Side::Unstaged { "Staged the hunk".into() } else { "Unstaged the hunk".into() }
+                c::discard_parts(&git, e, parts).map(|b| {
+                    sink(Msg::Discarded(b));
+                    format!("Discarded {} of {} (Ctrl+Z undoes it)", what_of(parts), e.path)
                 }),
             ),
-            ChangeOp::Lines(e, side, picks) => {
-                // The last hunk first: earlier hunks keep their indexes.
-                let mut r = Ok(());
-                let mut n = 0;
-                for (h, lines) in picks.iter().rev() {
-                    n += lines.len();
-                    r = r.and_then(|_| c::toggle_lines(&git, e, *side, *h, lines));
-                }
-                let verb = if *side == c::Side::Unstaged { "Staged" } else { "Unstaged" };
-                (false, r.map(|_| format!("{verb} {n} line{}", if n == 1 { "" } else { "s" })))
-            }
             ChangeOp::Discard(entries) => (
                 false,
                 c::discard(&git, entries).map(|b| {
@@ -568,7 +573,12 @@ pub fn changes_op(git: Git, op: ChangeOp, sink: &Sink) {
                 }),
             ),
             ChangeOp::Restore(b) => {
-                (false, c::restore_backup(&git, b).map(|_| "Restored the discarded changes".into()))
+                let r = c::restore_backup(&git, b).map(|_| "Restored the discarded changes".into());
+                if r.is_err() {
+                    // Refused: it can still be undone once the way is clear.
+                    sink(Msg::Discarded(b.clone()));
+                }
+                (false, r)
             }
             ChangeOp::Ignore(p) => (false, c::ignore(&git, p).map(|_| format!("Added {p} to .gitignore"))),
             ChangeOp::Commit(m, o) => (true, c::commit(&git, m, o).map(|s| format!("Committed {s}"))),

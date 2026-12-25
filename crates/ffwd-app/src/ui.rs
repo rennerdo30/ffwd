@@ -4938,18 +4938,18 @@ impl Ui {
         }
     }
 
-    /// The lines of a diff in `body`, from line `top`. With `hunk_label`,
-    /// each hunk header gets a button; returns them as (hunk index, rect).
-    /// `hit_base` is where those buttons start in the caller's hit list.
+    /// The lines of a diff in `body`, from line `top`. With `hunks`, the side
+    /// of Local Changes shown, each hunk header gets its buttons; returns
+    /// them. `hit_base` is where they start in the caller's hit list.
     pub(super) fn paint_diff_body(
         &mut self,
         cv: &mut Canvas,
         body: Rect,
         diff: &FileDiff,
         top: usize,
-        hunk_label: Option<&str>,
+        hunks: Option<ffwd_core::changes::Side>,
         hit_base: usize,
-    ) -> Vec<(usize, Rect)> {
+    ) -> Vec<(Rect, changes_view::CHit)> {
         let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
         let mut buttons = Vec::new();
         let lh = self.code_lh();
@@ -5017,31 +5017,8 @@ impl Ui {
             if line.kind == LineKind::Hunk {
                 hunk += 1;
                 let mut text_w = (body.right() - gut.right()) as f32 - self.pf(20.0);
-                if let Some(label) = hunk_label {
-                    // A stage or unstage button at the hunk's right end.
-                    let w = self.te.measure(semi, self.pf(11.0), label) + self.pf(18.0);
-                    let b = Rect::new(
-                        body.right() - self.px(16.0) - w as i32,
-                        y + self.px(2.0),
-                        w as i32,
-                        lh - self.px(4.0),
-                    );
-                    let hot = Hot::Change(hit_base + buttons.len());
-                    let is_hot = self.is_hot(hot);
-                    let (bg, border) = self.control_colors(hot, BG_PANEL(), BORDER_SOFT());
-                    cv.round_border(b, self.pf(metrics().radius_sm), border, bg);
-                    self.te.draw(
-                        cv,
-                        semi,
-                        self.pf(11.0),
-                        b.x as f32 + self.pf(9.0),
-                        lb,
-                        label,
-                        if is_hot { TEXT() } else { TEXT_2() },
-                        w,
-                    );
-                    buttons.push((hunk as usize - 1, b));
-                    text_w -= w + self.pf(12.0);
+                if let Some(side) = hunks {
+                    text_w -= self.paint_hunk_buttons(cv, body, y, hunk as usize - 1, side, hit_base, &mut buttons);
                 }
                 self.te.draw(
                     cv,
@@ -5080,7 +5057,7 @@ impl Ui {
             // lines whose tabs were widened.
             let mut marks: Vec<_> =
                 Self::word_range(diff, &pairs, i).filter(|_| !line.text.contains('\t')).into_iter().collect();
-            if hunk_label.is_none() && !self.r.changes_view {
+            if hunks.is_none() && !self.r.changes_view {
                 // The history's diff: find matches (the Local Changes diff has none).
                 marks.extend(self.diff_find_marks(i, &text));
             }
@@ -5471,6 +5448,9 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
     v
 }
 
+#[cfg(test)]
+#[path = "ui_discard_tests.rs"]
+mod discard_tests;
 #[cfg(test)]
 #[path = "ui_repaint_tests.rs"]
 mod repaint_tests;
@@ -8533,9 +8513,10 @@ pub(crate) mod tests {
         let y = r.y + ui.px(32.0) + i as i32 * ui.px(20.0) + ui.px(10.0);
         let x = r.x + r.w / 2;
         let labels: Vec<String> = ui.diff_line_menu(x, y).unwrap().into_iter().map(|m| m.label).collect();
-        assert_eq!(labels, ["Open in editor at line 4", "Copy line"]);
+        // The line's own actions, then its hunk's.
+        assert_eq!(labels, ["Open in editor at line 4", "Copy line", "", "Stage this hunk", "Discard this hunk…"]);
         ui.right_click(x, y);
-        assert!(ui.menu.as_ref().is_some_and(|m| m.items.len() == 2), "the menu opens");
+        assert!(ui.menu.as_ref().is_some_and(|m| m.items.len() == labels.len()), "the menu opens");
         ui.close_menu();
         // The diff's bar is no line.
         assert!(ui.diff_line_menu(x, r.y + 4).is_none());
