@@ -110,6 +110,25 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Blends `color` into `r` with one coverage byte per pixel of `r`. The
+    /// clip is applied once, not per pixel: text is most of what is drawn.
+    pub(crate) fn blend_mask(&mut self, r: Rect, mask: &[u8], color: u32) {
+        let v = r.intersect(self.clip).intersect(self.bounds());
+        if v.is_empty() {
+            return;
+        }
+        let (skip, w) = ((v.x - r.x) as usize, v.w as usize);
+        for y in v.y..v.bottom() {
+            let m = &mask[(y - r.y) as usize * r.w as usize + skip..][..w];
+            let row = &mut self.px[y as usize * self.stride + v.x as usize..][..w];
+            for (p, &a) in row.iter_mut().zip(m) {
+                if a != 0 {
+                    *p = blend(*p, color, a as u32);
+                }
+            }
+        }
+    }
+
     /// Draws an RGBA image (`w`×`h`, 8 bits per channel) scaled into `dst`
     /// with nearest-neighbour sampling, blended over what is there.
     pub fn draw_rgba_scaled(&mut self, dst: Rect, w: usize, h: usize, rgba: &[u8]) {
