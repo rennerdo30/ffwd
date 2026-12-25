@@ -185,10 +185,10 @@ impl Ui {
         body: Rect,
         diff: &FileDiff,
         top: usize,
-        hunk_label: Option<&str>,
+        hunks: Option<ffwd_core::changes::Side>,
         hit_base: usize,
-    ) -> Vec<(usize, Rect)> {
-        let (mono, semi) = (self.f.mono, self.f.semi);
+    ) -> Vec<(Rect, super::changes_view::CHit)> {
+        let mono = self.f.mono;
         let lh = self.code_lh();
         let (pairs, blocks) = self.diff_meta(diff);
         let rows = Self::split_rows(diff, &pairs);
@@ -219,30 +219,8 @@ impl Ui {
                 cv.fill(row, HUNK_BG());
                 hunk += 1;
                 let mut text_w = body.w as f32 - self.pf(20.0);
-                if let Some(label) = hunk_label {
-                    let w = self.te.measure(semi, self.pf(11.0), label) + self.pf(18.0);
-                    let b = Rect::new(
-                        body.right() - self.px(16.0) - w as i32,
-                        y + self.px(2.0),
-                        w as i32,
-                        lh - self.px(4.0),
-                    );
-                    let hot = Hot::Change(hit_base + buttons.len());
-                    let is_hot = self.is_hot(hot);
-                    let (bg, border) = self.control_colors(hot, BG_PANEL(), BORDER_SOFT());
-                    cv.round_border(b, self.pf(metrics().radius_sm), border, bg);
-                    self.te.draw(
-                        cv,
-                        semi,
-                        self.pf(11.0),
-                        b.x as f32 + self.pf(9.0),
-                        lb,
-                        label,
-                        if is_hot { TEXT() } else { TEXT_2() },
-                        w,
-                    );
-                    buttons.push((hunk - 1, b));
-                    text_w -= w + self.pf(12.0);
+                if let Some(side) = hunks {
+                    text_w -= self.paint_hunk_buttons(cv, body, y, hunk - 1, side, hit_base, &mut buttons);
                 }
                 let t = diff.lines[i].text.clone();
                 self.te.draw(cv, mono, self.code_px(11.5), body.x as f32 + self.pf(10.0), lb, &t, HUNK_TEXT(), text_w);
@@ -491,6 +469,51 @@ impl Ui {
         hits.retain(|(r, _)| r.x >= bar.x);
         self.diff_bar_hits = hits;
         x as f32
+    }
+
+    /// A hunk header's buttons in Local Changes, at its right end: stage or
+    /// unstage it, and a bin that discards it (asking first). Returns the
+    /// room they take.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint_hunk_buttons(
+        &mut self,
+        cv: &mut Canvas,
+        body: Rect,
+        y: i32,
+        hunk: usize,
+        side: ffwd_core::changes::Side,
+        hit_base: usize,
+        buttons: &mut Vec<(Rect, super::changes_view::CHit)>,
+    ) -> f32 {
+        use super::changes_view::CHit;
+        let (semi, fs) = (self.f.semi, self.pf(11.0));
+        let unstaged = side == ffwd_core::changes::Side::Unstaged;
+        let label = if unstaged { "Stage hunk" } else { "Unstage hunk" };
+        let lh = self.code_lh();
+        let (top, h) = (y + self.px(2.0), lh - self.px(4.0));
+        let rad = self.pf(metrics().radius_sm);
+        let w = self.te.measure(semi, fs, label) + self.pf(18.0);
+        let b = Rect::new(body.right() - self.px(16.0) - w as i32, top, w as i32, h);
+        let hot = Hot::Change(hit_base + buttons.len());
+        let (bg, border) = self.control_colors(hot, BG_PANEL(), BORDER_SOFT());
+        cv.round_border(b, rad, border, bg);
+        let fg = if self.is_hot(hot) { TEXT() } else { TEXT_2() };
+        let base = (y as f32 + lh as f32 / 2.0 + self.code_px(4.0)).round();
+        self.te.draw(cv, semi, fs, b.x as f32 + self.pf(9.0), base, label, fg, w);
+        buttons.push((b, CHit::Hunk(hunk)));
+        if !unstaged {
+            return w + self.pf(12.0);
+        }
+        // Quiet until the pointer is on it: it is not the usual way.
+        let bin = Rect::new(b.x - self.px(4.0) - self.px(24.0), top, self.px(24.0), h);
+        let over = self.is_hot(Hot::Change(hit_base + buttons.len()));
+        if over {
+            cv.fill_round(bin, rad, DEL_BG());
+        }
+        let (cx, cy) = (bin.x as f32 + bin.w as f32 / 2.0, bin.y as f32 + bin.h as f32 / 2.0);
+        self.glyph(cv, super::Glyph::Trash, cx, cy, self.pf(4.8), if over { DEL() } else { TEXT_3() });
+        buttons.push((bin, CHit::DiscardHunk(hunk)));
+        (body.right() - bin.x) as f32 + self.pf(4.0)
     }
 
     /// The width of the Unified | Split switch.

@@ -93,6 +93,11 @@ pub enum MenuAct {
     /// discard (asks first), add to .gitignore.
     StageToggle(bool),
     Discard,
+    /// A hunk of the diff on screen: stage or unstage it, or discard it.
+    ToggleHunk(usize),
+    DiscardHunk(usize),
+    /// The lines picked in the diff.
+    DiscardLines,
     Ignore,
     ShowFile(PathBuf),
     DiffTool(String, ffwd_core::tools::DiffOf),
@@ -870,6 +875,9 @@ impl Ui {
             Some(MenuAct::Compare(a, b)) => self.start_compare(a, b),
             Some(MenuAct::StageToggle(_)) => self.toggle_selected_change(),
             Some(MenuAct::Discard) => self.discard_selected(),
+            Some(MenuAct::ToggleHunk(h)) => self.toggle_hunk(h),
+            Some(MenuAct::DiscardHunk(h)) => self.discard_hunk(h),
+            Some(MenuAct::DiscardLines) => self.discard_picked(),
             Some(MenuAct::Ignore) => self.ignore_selected(),
             Some(MenuAct::ShowFile(p)) => crate::platform::show_file(p),
             Some(MenuAct::DiffTool(path, of)) => self.run_tool(path, Some(of)),
@@ -1836,8 +1844,26 @@ impl Ui {
             Some(i) => (i, true),
             None => (self.diff_line_at(x, y)?, false),
         };
+        // What can be done with the hunk under the pointer, also on its header.
+        let mut hunk = Vec::new();
+        if changes
+            && !self.diff_opts.ignore_whitespace
+            && let Some(h) = self.hunk_of_line(i)
+        {
+            let staged = self.r.changes.side == ffwd_core::changes::Side::Staged;
+            hunk.push(item(if staged { "Unstage this hunk" } else { "Stage this hunk" }, MenuAct::ToggleHunk(h)));
+            if self.can_discard_parts() {
+                hunk.push(danger("Discard this hunk…", MenuAct::DiscardHunk(h)));
+                if !self.r.changes.picked.is_empty() {
+                    hunk.push(danger("Discard the picked lines…", MenuAct::DiscardLines));
+                }
+            }
+        }
         let d = if changes { self.r.changes.diff.as_deref()? } else { self.r.diff.as_deref()? };
         let line = d.lines.get(i)?;
+        if line.kind == ffwd_core::diff::LineKind::Hunk && !hunk.is_empty() {
+            return Some(hunk);
+        }
         if !matches!(
             line.kind,
             ffwd_core::diff::LineKind::Add | ffwd_core::diff::LineKind::Del | ffwd_core::diff::LineKind::Context
@@ -1851,6 +1877,10 @@ impl Ui {
             v.push(item(format!("Open in editor at line {n}"), MenuAct::OpenFileAt(full, n)));
         }
         v.push(item("Copy line", MenuAct::Copy(line.text.to_string())));
+        if !hunk.is_empty() {
+            v.push(sep());
+            v.extend(hunk);
+        }
         Some(v)
     }
 

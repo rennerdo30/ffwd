@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Discard a hunk or single lines** in Local Changes: the bin in a hunk's header, **Discard…** beside **Stage N lines**, `Delete` in the diff, or a right click. It asks first and says what goes and what comes back; `Ctrl+Z` undoes it.
+- **Fix, undo of a discard:** it brings back the exact bytes (with `core.autocrlf` it changed Windows line endings, and a Git LFS file would have come back as its pointer), it never overwrites work done since, and it also undoes the discard of a deleted file.
+- **Fix, staging a part of a file that changed meanwhile:** ffwd staged whatever stood at that place by then. It now stages only what was shown, or nothing.
 - **Faster text:** each letter is rasterised once instead of once per sub-pixel position, and drawn without a clip check per pixel. The first paint and every later one are as fast as in 0.2.0-beta.13 again.
 
 ## 0.2.0-beta.14

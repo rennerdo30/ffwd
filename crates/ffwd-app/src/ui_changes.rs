@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::text_area::TextArea;
-use ffwd_core::changes::{CommitOptions, Entry, Side, WorkStatus};
+use ffwd_core::changes::{CommitOptions, Entry, Part, Side, WorkStatus};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CFocus {
@@ -22,6 +22,10 @@ pub enum CHit {
     StageAll,
     UnstageAll,
     Hunk(usize),
+    /// The bin in a hunk's header: discard the hunk (asks first).
+    DiscardHunk(usize),
+    /// Discard the picked lines (asks first).
+    DiscardLines,
     Subject,
     Desc,
     Amend,
@@ -43,6 +47,16 @@ pub enum CHit {
     /// The conflict resolver and the stopped-operation banner.
     Conflict(conflict_view::KHit),
 }
+
+/// What a confirmed discard throws away.
+#[derive(Clone, PartialEq)]
+enum Armed {
+    File(String),
+    Parts(Box<Entry>, Vec<Part>),
+}
+
+/// Doing the same again within this time confirms a discard.
+const CONFIRM_SECS: u64 = 4;
 
 pub struct Changes {
     pub status: Option<WorkStatus>,
@@ -84,8 +98,9 @@ pub struct Changes {
     pub picked: std::collections::BTreeSet<usize>,
     /// Discards that Ctrl+Z can undo, newest last.
     pub undo: Vec<ffwd_core::changes::Backup>,
-    /// A discard waiting for its confirming second Delete.
-    armed: Option<(std::time::Instant, Vec<String>)>,
+    /// A discard waiting to be confirmed: the same action again within a
+    /// few seconds, or the notice's button.
+    armed: Option<(std::time::Instant, Armed)>,
     /// Which recent message Ctrl+R showed last.
     recent_ix: usize,
 }
@@ -516,13 +531,93 @@ impl Ui {
         true
     }
 
-    fn toggle_hunk(&mut self, hunk: usize) {
+    pub(super) fn toggle_hunk(&mut self, hunk: usize) {
         if self.partial_staging_off() {
             return;
         }
-        let Some(e) = self.selected_entry() else { return };
+        let (Some(e), Some(p)) = (self.selected_entry(), self.hunk_part(hunk)) else { return };
         let side = self.r.changes.side;
-        self.run_change_op(crate::work::ChangeOp::Hunk(Box::new(e), side, hunk), "Staging");
+        self.run_change_op(crate::work::ChangeOp::Parts(Box::new(e), side, vec![p]), "Staging");
+    }
+
+    /// Hunk `hunk` of the diff on screen.
+    fn hunk_part(&self, hunk: usize) -> Option<Part> {
+        Part::of(self.r.changes.diff.as_deref()?, hunk, None)
+    }
+
+    /// The hunk that line `i` of the diff belongs to (its header too).
+    pub(super) fn hunk_of_line(&self, i: usize) -> Option<usize> {
+        let d = self.r.changes.diff.as_deref()?;
+        d.lines.iter().take(i + 1).filter(|l| l.kind == LineKind::Hunk).count().checked_sub(1)
+    }
+
+    /// Whether hunks and lines can be discarded: the unstaged side of a
+    /// file, with the diff that Git would apply.
+    pub(super) fn can_discard_parts(&self) -> bool {
+        self.r.changes.side == Side::Unstaged
+            && !self.diff_opts.ignore_whitespace
+            && self.selected_entry().is_some_and(|e| !e.conflicted && !e.ignored())
+    }
+
+    /// Asks to discard one hunk of the diff on screen.
+    pub(super) fn discard_hunk(&mut self, hunk: usize) {
+        if let Some(p) = self.hunk_part(hunk) {
+            self.ask_discard_parts(vec![p]);
+        }
+    }
+
+    /// Demo: picks lines of the diff and asks to discard them.
+    pub fn demo_pick_lines(&mut self, lines: &[usize]) {
+        self.r.changes.focus = CFocus::Diff;
+        self.r.changes.picked = lines.iter().copied().collect();
+        self.discard_picked();
+        self.damage.full = true;
+    }
+
+    /// Asks to discard the picked lines, or the hunk under the line cursor.
+    pub(super) fn discard_picked(&mut self) {
+        let parts = self.picked_parts();
+        if !parts.is_empty() {
+            return self.ask_discard_parts(parts);
+        }
+        if let Some(h) = self.hunk_of_line(self.r.changes.line) {
+            self.discard_hunk(h);
+        }
+    }
+
+    fn ask_discard_parts(&mut self, parts: Vec<Part>) {
+        if self.partial_staging_off() {
+            return;
+        }
+        if self.r.changes.side != Side::Unstaged {
+            return self.set_notice("Discard works on unstaged changes; unstage first.".into());
+        }
+        let Some(e) = self.selected_entry() else { return };
+        let (back, gone) = parts.iter().map(Part::counts).fold((0, 0), |a, c| (a.0 + c.0, a.1 + c.1));
+        let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let what: Vec<String> = [
+            (gone > 0).then(|| count(gone, "new line goes", "new lines go")),
+            (back > 0).then(|| count(back, "old line comes back", "old lines come back")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let name = e.path.rsplit('/').next().unwrap_or(&e.path).to_string();
+        let part = if parts.iter().all(|p| p.lines.is_none()) { "this hunk" } else { "the picked lines" };
+        let question = format!("Discard {part} of {name}? {}.", what.join(", "));
+        self.confirm_discard(Armed::Parts(Box::new(e), parts), question);
+    }
+
+    /// The first time asks, naming what goes; the same again within a few
+    /// seconds, or the notice's button, does it (rule 8).
+    fn confirm_discard(&mut self, what: Armed, question: String) {
+        let armed = self.r.changes.armed.take();
+        let again = armed.is_some_and(|(t, a)| t.elapsed().as_secs() < CONFIRM_SECS && a == what);
+        self.r.changes.armed = Some((std::time::Instant::now(), what));
+        if again {
+            return self.discard_now();
+        }
+        self.set_notice_with(question, super::NoticeAct::Discard);
     }
 
     pub(super) fn commit_changes(&mut self) {
@@ -591,28 +686,25 @@ impl Ui {
             return self.set_notice(format!("{} is ignored: it isn't part of the repository.", e.path));
         }
         let path = e.path.to_string();
-        let armed = self.r.changes.armed.take();
-        if let Some((t, paths)) = armed
-            && t.elapsed().as_secs() < 4
-            && paths == [path.clone()]
-        {
-            return self.run_change_op(crate::work::ChangeOp::Discard(vec![e]), "Discarding");
-        }
         let what = if e.untracked() { "delete the new file" } else { "throw away the unstaged changes of" };
-        self.r.changes.armed = Some((std::time::Instant::now(), vec![path.clone()]));
-        self.set_notice_with(
-            format!("Discard? This will {what} {path}; Undo (Ctrl+Z) brings it back."),
-            super::NoticeAct::Discard,
-        );
+        let question = format!("Discard? This will {what} {path}; Undo (Ctrl+Z) brings it back.");
+        self.confirm_discard(Armed::File(path), question);
     }
 
-    /// The status bar's Discard button: confirms the armed discard.
+    /// Does the discard that was asked about.
     pub(super) fn discard_now(&mut self) {
-        let Some((_, paths)) = self.r.changes.armed.take() else { return };
-        let list = self.side_list(Side::Unstaged);
-        let entries: Vec<_> = paths.iter().filter_map(|p| list.iter().find(|e| *e.path == **p).cloned()).collect();
-        if !entries.is_empty() {
-            self.run_change_op(crate::work::ChangeOp::Discard(entries), "Discarding");
+        let Some((_, what)) = self.r.changes.armed.take() else { return };
+        match what {
+            Armed::File(path) => {
+                let list = self.side_list(Side::Unstaged);
+                if let Some(e) = list.iter().find(|e| *e.path == *path).cloned() {
+                    self.run_change_op(crate::work::ChangeOp::Discard(vec![e]), "Discarding");
+                }
+            }
+            Armed::Parts(e, parts) => {
+                self.r.changes.picked.clear();
+                self.run_change_op(crate::work::ChangeOp::DiscardParts(e, parts), "Discarding");
+            }
         }
     }
 
@@ -634,6 +726,12 @@ impl Ui {
         }
         let p = format!("/{}", e.path);
         self.run_change_op(crate::work::ChangeOp::Ignore(p), "Ignoring");
+    }
+
+    /// The picked lines, as one part per hunk.
+    fn picked_parts(&self) -> Vec<Part> {
+        let Some(d) = self.r.changes.diff.as_deref() else { return Vec::new() };
+        self.picked_by_hunk().into_iter().filter_map(|(h, lines)| Part::of(d, h, Some(lines))).collect()
     }
 
     /// The picked lines, grouped by hunk, as body-line indexes.
@@ -665,14 +763,14 @@ impl Ui {
         if self.partial_staging_off() {
             return;
         }
-        let picks = self.picked_by_hunk();
+        let picks = self.picked_parts();
         let Some(e) = self.selected_entry() else { return };
         if picks.is_empty() {
             return self.set_notice("Pick lines first: Space on a + or − line (or click it).".into());
         }
         let side = self.r.changes.side;
         self.r.changes.picked.clear();
-        self.run_change_op(crate::work::ChangeOp::Lines(Box::new(e), side, picks), "Staging");
+        self.run_change_op(crate::work::ChangeOp::Parts(Box::new(e), side, picks), "Staging");
     }
 
     /// The Local Changes diff's top line.
@@ -921,6 +1019,7 @@ impl Ui {
                     self.move_line(1);
                 }
                 Key::Char('s') | Key::Enter => self.stage_picked(),
+                Key::Delete => self.discard_picked(),
                 Key::Tab => self.r.changes.focus = CFocus::Subject,
                 Key::BackTab | Key::Esc => {
                     let s = self.r.changes.side;
@@ -1082,6 +1181,8 @@ impl Ui {
             Some(CHit::StageAll) => self.stage_all(true),
             Some(CHit::UnstageAll) => self.stage_all(false),
             Some(CHit::Hunk(h)) => self.toggle_hunk(h),
+            Some(CHit::DiscardHunk(h)) => self.discard_hunk(h),
+            Some(CHit::DiscardLines) => self.discard_picked(),
             Some(CHit::Layout) => self.set_changes_split(!self.diff_split),
             Some(CHit::Whitespace) => self.apply_diff_bar(diff_view::DiffBar::Whitespace),
             Some(CHit::Subject) => self.r.changes.focus = CFocus::Subject,
@@ -1600,22 +1701,38 @@ impl Ui {
         let sel = self.selected_entry();
         let title = sel.as_ref().map_or_else(String::new, |e| e.path.to_string());
         let focus = self.r.changes.focus == CFocus::Diff;
+        // With lines picked, the bar is about them: staging and discarding
+        // take the place of the view's switches.
+        let n = self.r.changes.picked.len();
+        let picks = (n > 0).then(|| {
+            let verb = if side == Side::Unstaged { "Stage" } else { "Unstage" };
+            let label = format!("{verb} {n} line{} (S)", if n == 1 { "" } else { "s" });
+            let w = self.te.measure(semi, self.pf(11.5), &label) + self.pf(22.0);
+            let b = Rect::new(r.right() - self.px(16.0) - w as i32, r.y + self.px(4.0), w as i32, self.px(24.0));
+            let discard = (side == Side::Unstaged).then(|| {
+                let w = self.te.measure(semi, self.pf(11.5), "Discard…") + self.pf(20.0);
+                Rect::new(b.x - self.px(6.0) - w as i32, b.y, w as i32, b.h)
+            });
+            (label, b, discard)
+        });
         // Unified or split: the history's switch (FF-35). Only the other
         // layout is a target.
         let (y, h) = (bar.y + self.px(4.0), bar.h - self.px(8.0));
-        let id = Hot::Change(hits.len());
-        let none = Hot::Change(usize::MAX);
-        let ids = if self.diff_split { (id, none) } else { (none, id) };
-        let (r_u, r_s, track_x) = self.paint_split_track(cv, r.right() - self.px(16.0), y, h, ids);
-        hits.push((if self.diff_split { r_u } else { r_s }, CHit::Layout));
-        let layout_btn = Rect::new(track_x, y, 0, h);
+        let mut left = picks.as_ref().map_or(r.right(), |p| p.2.unwrap_or(p.1).x) as f32;
+        if picks.is_none() {
+            let id = Hot::Change(hits.len());
+            let none = Hot::Change(usize::MAX);
+            let ids = if self.diff_split { (id, none) } else { (none, id) };
+            let (r_u, r_s, track_x) = self.paint_split_track(cv, r.right() - self.px(16.0), y, h, ids);
+            hits.push((if self.diff_split { r_u } else { r_s }, CHit::Layout));
+            left = track_x as f32;
+        }
         // Whitespace toggle: quiet ghost at rest, highlighted when active.
         let ws = self.diff_opts.ignore_whitespace;
         let wt = if ws { "Whitespace ignored" } else { "Ignore whitespace" };
         let ww = self.te.measure(semi, self.pf(11.5), wt) + self.pf(14.0);
-        let ws_btn = Rect::new(layout_btn.x - self.px(4.0) - ww as i32, layout_btn.y, ww as i32, layout_btn.h);
-        let mut left = layout_btn.x as f32;
-        if ws_btn.x > r.x + self.px(180.0) {
+        let ws_btn = Rect::new(left as i32 - self.px(4.0) - ww as i32, y, ww as i32, h);
+        if picks.is_none() && ws_btn.x > r.x + self.px(180.0) {
             let hot = Hot::Change(hits.len());
             if ws {
                 cv.fill_round(ws_btn, self.pf(5.0), BG_CHOSEN());
@@ -1627,7 +1744,7 @@ impl Ui {
             hits.push((ws_btn, CHit::Whitespace));
             left = ws_btn.x as f32;
         }
-        if ws {
+        if ws && picks.is_none() {
             let hint = "show whitespace to stage hunks or lines";
             let hw = self.te.measure(ui, self.pf(11.0), hint);
             let hint_right = left - self.pf(12.0);
@@ -1677,13 +1794,13 @@ impl Ui {
         }
         // No hunk buttons while whitespace is ignored: the shown hunks are
         // not the ones staging applies.
-        let label = (!ws).then_some(if side == Side::Unstaged { "Stage hunk" } else { "Unstage hunk" });
+        let hunks = (!ws).then_some(side);
         let top = self.r.changes.diff_top;
         let split = self.changes_split();
         let buttons = if split {
-            self.paint_diff_split(cv, body, &diff, top, label, hits.len())
+            self.paint_diff_split(cv, body, &diff, top, hunks, hits.len())
         } else {
-            self.paint_diff_body(cv, body, &diff, top, label, hits.len())
+            self.paint_diff_body(cv, body, &diff, top, hunks, hits.len())
         };
         self.r.changes.strip =
             if diff.binary { Rect::default() } else { self.paint_strip_of(cv, body, &diff, top, split) };
@@ -1705,15 +1822,15 @@ impl Ui {
                 cv.fill_circle(x as f32 + self.pf(12.0), y as f32 + lh as f32 / 2.0, self.pf(3.0), ACCENT());
             }
         }
-        if !picked.is_empty() {
-            let n = picked.len();
-            let verb = if side == Side::Unstaged { "Stage" } else { "Unstage" };
-            let label = format!("{verb} {n} line{} (S)", if n == 1 { "" } else { "s" });
-            let w = self.te.measure(semi, self.pf(11.5), &label) + self.pf(22.0);
-            let b = Rect::new(r.right() - self.px(16.0) - w as i32, r.y + self.px(4.0), w as i32, self.px(24.0));
+        if let Some((label, b, discard)) = picks {
             let hot = Hot::Change(hits.len() + buttons.len());
-            // Over the bar's hint text.
-            cv.fill(Rect::new(b.x - self.px(10.0), r.y, r.right() - b.x + self.px(10.0), self.px(31.0)), BG());
+            if let Some(d) = discard {
+                let over = self.is_hot(Hot::Change(hits.len() + buttons.len() + 1));
+                let (bg, border) = if over { (DEL_BG(), DEL()) } else { (BG(), DANGER_BORDER()) };
+                cv.round_border(d, self.pf(6.0), border, bg);
+                let (x, y) = (d.x as f32 + self.pf(10.0), (d.y as f32 + self.pf(16.5)).round());
+                self.te.draw(cv, semi, self.pf(11.5), x, y, "Discard…", DEL_TEXT(), d.w as f32);
+            }
             let (bg, border) =
                 if self.is_hot(hot) { (ACCENT(), ACCENT()) } else { (ACCENT_SOFT_HOVER(), ACCENT_BORDER()) };
             cv.round_border(b, self.pf(6.0), border, bg);
@@ -1726,17 +1843,14 @@ impl Ui {
                 (b.y as f32 + self.pf(16.5)).round(),
                 &label,
                 fg,
-                w,
+                b.w as f32,
             );
-            for (h, rect) in &buttons {
-                hits.push((*rect, CHit::Hunk(*h)));
-            }
+            hits.extend(buttons);
             hits.push((b, CHit::StageLines));
+            hits.extend(discard.map(|d| (d, CHit::DiscardLines)));
             return;
         }
-        for (h, rect) in buttons {
-            hits.push((rect, CHit::Hunk(h)));
-        }
+        hits.extend(buttons);
     }
 }
 

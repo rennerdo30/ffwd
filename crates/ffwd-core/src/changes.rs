@@ -2,7 +2,7 @@
 //! and committing. Everything runs the `git` CLI on a worker thread, so the
 //! user's hooks, signing and config apply exactly as on the command line.
 
-use crate::diff::{FileDiff, parse_patch};
+use crate::diff::{FileDiff, LineKind, parse_patch};
 use crate::git::{Git, GitError};
 
 /// One changed path. `staged` and `unstaged` are Git's X and Y status
@@ -264,28 +264,151 @@ pub fn unstage(git: &Git, paths: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Stages (from the unstaged side) or unstages (from the staged side) the
-/// hunk with index `hunk` of `e`. An untracked file is staged whole.
-pub fn toggle_hunk(git: &Git, e: &Entry, side: Side, hunk: usize) -> Result<(), String> {
-    if e.untracked() && side == Side::Unstaged {
-        return stage(git, &[&e.path]);
+/// A part of a shown diff: a whole hunk, or some of its changed lines.
+/// It carries the hunk as it was shown; an operation refuses when the file
+/// has a different one there by now (FF-74).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub hunk: usize,
+    /// Indexes of the hunk's body lines (0 = the line after the `@@`
+    /// header); `None` = all of it.
+    pub lines: Option<Vec<usize>>,
+    shown: Vec<(LineKind, Box<str>)>,
+}
+
+impl Part {
+    pub fn of(d: &FileDiff, hunk: usize, lines: Option<Vec<usize>>) -> Option<Part> {
+        let shown = hunk_body(d, hunk);
+        (!shown.is_empty()).then_some(Part { hunk, lines, shown })
     }
-    let patch = raw_patch(git, e, side).map_err(why)?;
-    let (header, hunks) = split_hunks(&patch);
-    let Some(h) = hunks.get(hunk) else {
-        return Err("the file changed meanwhile; the diff was reloaded".into());
-    };
-    let mut one = header;
-    one.extend_from_slice(h);
-    if !one.ends_with(b"\n") {
-        one.push(b'\n');
+
+    /// Every changed line of the hunk is in it.
+    fn takes_everything(&self) -> bool {
+        let changed = |k: LineKind| matches!(k, LineKind::Add | LineKind::Del);
+        let all = self.shown.iter().filter(|l| changed(l.0)).count();
+        let (del, add) = self.counts();
+        del + add == all
+    }
+
+    /// Lines this part removes and adds.
+    pub fn counts(&self) -> (usize, usize) {
+        let n = |k: LineKind| {
+            let picked = |i: usize| self.lines.as_ref().is_none_or(|v| v.contains(&i));
+            self.shown.iter().enumerate().filter(|(i, l)| l.0 == k && picked(*i)).count()
+        };
+        (n(LineKind::Del), n(LineKind::Add))
+    }
+}
+
+/// The body lines of hunk `hunk`, without its header.
+fn hunk_body(d: &FileDiff, hunk: usize) -> Vec<(LineKind, Box<str>)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for l in &d.lines {
+        if l.kind == LineKind::Hunk {
+            at += 1;
+        } else if at == hunk + 1 {
+            out.push((l.kind, l.text.clone()));
+        }
+    }
+    out
+}
+
+/// Lines added minus lines removed in a raw hunk.
+fn growth(hunk: &[u8]) -> i64 {
+    hunk.split(|&b| b == b'\n').skip(1).fold(0, |n, l| match l.first() {
+        Some(b'+') => n + 1,
+        Some(b'-') => n - 1,
+        _ => n,
+    })
+}
+
+/// Moves the starting lines of a hunk header (`@@ -a,b +c,d @@ …`).
+fn shift_header(line: &[u8], old: i64, new: i64) -> Vec<u8> {
+    let text = String::from_utf8_lossy(line);
+    let mut words: Vec<String> = text.splitn(4, ' ').map(str::to_string).collect();
+    if words.len() < 4 {
+        return line.to_vec();
+    }
+    for (word, by) in [(1, old), (2, new)] {
+        let (sign, rest) = words[word].split_at(1);
+        let (start, count) = rest.split_once(',').map_or((rest, None), |(s, c)| (s, Some(c)));
+        let Ok(at) = start.parse::<i64>() else { return line.to_vec() };
+        words[word] = match count {
+            Some(c) => format!("{sign}{},{c}", (at + by).max(0)),
+            None => format!("{sign}{}", (at + by).max(0)),
+        };
+    }
+    words.join(" ").into_bytes()
+}
+
+/// The patch that holds just `parts` of `e`'s diff. `reverse`: it will be
+/// applied with `-R`. Fails when a part is not what was shown any more.
+fn patch_of(git: &Git, e: &Entry, side: Side, parts: &[Part], reverse: bool) -> Result<Vec<u8>, String> {
+    let raw = raw_patch(git, e, side).map_err(why)?;
+    let now = parse_patch(&e.path, &raw);
+    let (header, hunks) = split_hunks(&raw);
+    let shown_hunks = now.lines.iter().filter(|l| l.kind == LineKind::Hunk).count();
+    let mut out = header;
+    let mut last = None;
+    // How far the lines after a hunk move: with all of the diff, and with
+    // the parts taken so far. The difference corrects the later headers, so
+    // every hunk is applied exactly where it was shown.
+    let (mut whole, mut taken) = (0, 0);
+    for (i, h) in hunks.iter().enumerate() {
+        let mine: Vec<&Part> = parts.iter().filter(|p| p.hunk == i).collect();
+        if let Some(p) = mine.first() {
+            if mine.len() > 1 || hunk_body(&now, i) != p.shown {
+                break;
+            }
+            if now.truncated && i + 1 >= shown_hunks {
+                return Err("the diff is too long to show this part fully: use the whole file".into());
+            }
+            let body = match &p.lines {
+                None => h.clone(),
+                Some(l) => select_lines(h, l, reverse),
+            };
+            let end = body.iter().position(|&b| b == b'\n').map_or(body.len(), |n| n + 1);
+            let by = taken - whole;
+            out.extend(if reverse { shift_header(&body[..end], -by, 0) } else { shift_header(&body[..end], 0, by) });
+            out.extend_from_slice(&body[end..]);
+            if !out.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+            taken += growth(&body);
+            last = Some(i);
+        }
+        whole += growth(h);
+    }
+    if parts.is_empty() || last != parts.iter().map(|p| p.hunk).max() {
+        return Err(format!(
+            "{} changed since this diff was shown, so nothing was done. It shows the new state now",
+            e.path
+        ));
+    }
+    Ok(out)
+}
+
+/// Stages (from the unstaged side) or unstages (from the staged side) parts
+/// of `e`. An untracked file's whole hunk stages the file.
+pub fn toggle_parts(git: &Git, e: &Entry, side: Side, parts: &[Part]) -> Result<(), String> {
+    let reverse = side == Side::Staged;
+    let mut patch = patch_of(git, e, side, parts, reverse)?;
+    if e.untracked() && side == Side::Unstaged {
+        if parts.iter().all(|p| p.lines.is_none()) {
+            return stage(git, &[&e.path]);
+        }
+        // Git can't stage part of a file it doesn't track yet: mark it
+        // as intended to add, then its diff is an ordinary one.
+        git.run_with(&["add", "-N", "--", &e.path], None, &[], 1 << 16).map_err(why)?;
+        patch = patch_of(git, &Entry { unstaged: b'A', ..e.clone() }, side, parts, reverse)?;
     }
     let mut args = vec!["apply", "--cached", "--recount", "--whitespace=nowarn"];
-    if side == Side::Staged {
+    if reverse {
         args.push("-R");
     }
     args.push("-");
-    git.run_with(&args, Some(&one), &[], 1 << 20).map_err(why)?;
+    git.run_with(&args, Some(&patch), &[], 1 << 20).map_err(why)?;
     Ok(())
 }
 
@@ -296,15 +419,20 @@ pub fn toggle_hunk(git: &Git, e: &Entry, side: Side, hunk: usize) -> Result<(), 
 /// because the patch is applied with `-R`.
 pub fn select_lines(hunk: &[u8], chosen: &[usize], reverse: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(hunk.len());
+    let mut dropped = false;
     for (i, line) in hunk.split_inclusive(|&b| b == b'\n').enumerate() {
         if i == 0 {
             out.extend_from_slice(line); // the @@ header; --recount fixes it
             continue;
         }
         let keep = chosen.contains(&(i - 1));
+        // "\ No newline at end of file" belongs to the line before it.
+        if line.starts_with(b"\\") && dropped {
+            continue;
+        }
+        dropped = !keep && line.first() == Some(if reverse { &b'-' } else { &b'+' });
         match line.first() {
-            Some(b'+') if !keep && !reverse => {}
-            Some(b'-') if !keep && reverse => {}
+            _ if dropped => {}
             Some(b'+') | Some(b'-') if !keep => {
                 out.push(b' ');
                 out.extend_from_slice(&line[1..]);
@@ -315,78 +443,147 @@ pub fn select_lines(hunk: &[u8], chosen: &[usize], reverse: bool) -> Vec<u8> {
     out
 }
 
-/// Stages (unstaged side) or unstages (staged side) only the chosen lines
-/// of hunk `hunk` (see `select_lines` for `lines`).
-pub fn toggle_lines(git: &Git, e: &Entry, side: Side, hunk: usize, lines: &[usize]) -> Result<(), String> {
-    if e.untracked() && side == Side::Unstaged {
-        // Git can't stage part of a file it doesn't track yet: mark it
-        // as intended to add, then its diff is an ordinary one.
-        git.run_with(&["add", "-N", "--", &e.path], None, &[], 1 << 16).map_err(why)?;
-        let tracked = Entry { unstaged: b'A', ..e.clone() };
-        return toggle_lines(git, &tracked, side, hunk, lines);
-    }
-    let patch = raw_patch(git, e, side).map_err(why)?;
-    let (header, hunks) = split_hunks(&patch);
-    let Some(h) = hunks.get(hunk) else {
-        return Err("the file changed meanwhile; the diff was reloaded".into());
-    };
-    let mut one = header;
-    one.extend_from_slice(&select_lines(h, lines, side == Side::Staged));
-    if !one.ends_with(b"\n") {
-        one.push(b'\n');
-    }
-    let mut args = vec!["apply", "--cached", "--recount", "--whitespace=nowarn"];
-    if side == Side::Staged {
-        args.push("-R");
-    }
-    args.push("-");
-    git.run_with(&args, Some(&one), &[], 1 << 20).map_err(why)?;
-    Ok(())
-}
-
-/// What a discard removed, kept so it can be put back. Each file's
-/// content was written to Git's object store first (`git hash-object
-/// -w`), so nothing is lost until Git's garbage collection, and the undo
-/// works even after ffwd restarts.
+/// What a discard removed, kept so it can be put back. Each file's exact
+/// bytes were written to Git's object store first (`git hash-object -w
+/// --no-filters`), so nothing is lost until Git's garbage collection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Backup {
-    /// (path, blob id of the discarded content).
-    pub files: Vec<(String, String)>,
+    pub files: Vec<Saved>,
+}
+
+/// One file around a discard: the blobs of its bytes, `None` for no file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub path: String,
+    pub before: Option<String>,
+    /// What the discard left. Undo only replaces exactly this.
+    pub after: Option<String>,
+}
+
+/// The blob id of a file's exact bytes, stored when `keep`. No filters:
+/// line endings and LFS files must come back as they are on disk.
+fn blob(git: &Git, path: &str, keep: bool) -> Result<Option<String>, String> {
+    let full = git.root.join(path);
+    if full.is_symlink() {
+        return Err(format!("{path} is a symbolic link, which ffwd cannot back up"));
+    }
+    if !full.is_file() {
+        return Ok(None);
+    }
+    let mut args = vec!["hash-object", "--no-filters"];
+    if keep {
+        args.push("-w");
+    }
+    args.extend(["--", path]);
+    let id = git.run_with(&args, None, &[], 4096).map_err(why)?;
+    Ok(Some(String::from_utf8_lossy(&id).trim().to_string()))
+}
+
+/// Backs `paths` up, runs `f`, and notes what it left.
+fn with_backup(git: &Git, paths: &[&str], f: impl FnOnce() -> Result<(), String>) -> Result<Backup, String> {
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        files.push(Saved { path: path.to_string(), before: blob(git, path, true)?, after: None });
+    }
+    f()?;
+    for s in &mut files {
+        s.after = blob(git, &s.path, false)?;
+    }
+    // Submodules and other folders: nothing here to put back.
+    files.retain(|s| s.before != s.after);
+    Ok(Backup { files })
 }
 
 /// Throws away the unstaged changes of `entries` (untracked files are
 /// deleted), after backing each file up. Staged changes stay.
 pub fn discard(git: &Git, entries: &[Entry]) -> Result<Backup, String> {
-    let mut backup = Backup::default();
-    for e in entries {
-        let full = git.root.join(&*e.path);
-        if !full.is_file() {
-            continue; // a deletion: the content is in the index already
+    let paths: Vec<&str> = entries.iter().map(|e| &*e.path).collect();
+    with_backup(git, &paths, || {
+        let tracked: Vec<&str> = entries.iter().filter(|e| !e.untracked() && !e.conflicted).map(|e| &*e.path).collect();
+        for chunk in tracked.chunks(500) {
+            let mut args = vec!["restore", "--worktree", "--"];
+            args.extend_from_slice(chunk);
+            git.run_with(&args, None, &[], 1 << 20).map_err(why)?;
         }
-        let id = git.run_with(&["hash-object", "-w", "--", &e.path], None, &[], 4096).map_err(why)?;
-        backup.files.push((e.path.to_string(), String::from_utf8_lossy(&id).trim().to_string()));
-    }
-    let tracked: Vec<&str> = entries.iter().filter(|e| !e.untracked() && !e.conflicted).map(|e| &*e.path).collect();
-    for chunk in tracked.chunks(500) {
-        let mut args = vec!["restore", "--worktree", "--"];
-        args.extend_from_slice(chunk);
-        git.run_with(&args, None, &[], 1 << 20).map_err(why)?;
-    }
-    for e in entries.iter().filter(|e| e.untracked()) {
-        std::fs::remove_file(git.root.join(&*e.path)).map_err(|err| format!("{}: {err}", e.path))?;
-    }
-    Ok(backup)
+        for e in entries.iter().filter(|e| e.untracked()) {
+            std::fs::remove_file(git.root.join(&*e.path)).map_err(|err| format!("{}: {err}", e.path))?;
+        }
+        Ok(())
+    })
 }
 
-/// Puts back what `discard` removed.
-pub fn restore_backup(git: &Git, b: &Backup) -> Result<(), String> {
-    for (path, id) in &b.files {
-        let data = git.run_with(&["cat-file", "blob", id], None, &[], 512 << 20).map_err(why)?;
-        let full = git.root.join(path);
-        if let Some(d) = full.parent() {
-            std::fs::create_dir_all(d).map_err(|e| format!("{path}: {e}"))?;
+/// Throws away parts of `e`'s unstaged changes, after backing the file up.
+/// Everything else in the file, and what is staged, stays.
+pub fn discard_parts(git: &Git, e: &Entry, parts: &[Part]) -> Result<Backup, String> {
+    if e.conflicted {
+        return Err("resolve the conflicts first".into());
+    }
+    let patch = patch_of(git, e, Side::Unstaged, parts, true)?;
+    let (header, hunks) = split_hunks(&patch);
+    let new_file = header.split(|&b| b == b'\n').any(|l| l.starts_with(b"new file mode"));
+    let gone = header.split(|&b| b == b'\n').any(|l| l.starts_with(b"deleted file mode"));
+    // All of a new or deleted file: that is the file, not a part of it.
+    if (new_file || gone) && hunks.len() == 1 && parts[0].takes_everything() {
+        return discard(git, std::slice::from_ref(e));
+    }
+    if gone {
+        return Err("a deleted file comes back as a whole: discard the file instead".into());
+    }
+    let mut one = plain_header(&header, new_file);
+    one.extend(hunks.concat());
+    with_backup(git, &[&e.path], || {
+        let args = ["apply", "-R", "--recount", "--whitespace=nowarn", "-"];
+        git.run_with(&args, Some(&one), &[], 1 << 20).map_err(why).map(|_| ())
+    })
+}
+
+/// A patch header that only changes text: no mode change to take back, and
+/// a new file reads as a changed one (`--- a/x` for `--- /dev/null`).
+fn plain_header(header: &[u8], new_file: bool) -> Vec<u8> {
+    let lines: Vec<&[u8]> = header.split_inclusive(|&b| b == b'\n').collect();
+    let target = lines.iter().find_map(|l| l.strip_prefix(b"+++ ".as_slice()));
+    let mut out = Vec::with_capacity(header.len());
+    for l in lines {
+        if ["old mode", "new mode", "new file mode", "index "].iter().any(|w| l.starts_with(w.as_bytes())) {
+            continue;
         }
-        std::fs::write(&full, data).map_err(|e| format!("{path}: {e}"))?;
+        match target.filter(|_| new_file && l.starts_with(b"--- ")) {
+            Some(t) => {
+                out.extend_from_slice(b"--- ");
+                // `b/x`, or quoted: `"b/\303\244.txt"`.
+                let at = usize::from(t.starts_with(b"\""));
+                out.extend_from_slice(&t[..at]);
+                out.push(b'a');
+                out.extend_from_slice(&t[(at + 1).min(t.len())..]);
+            }
+            None => out.extend_from_slice(l),
+        }
+    }
+    out
+}
+
+/// Puts back what a discard removed: all of it, or, when a file is not as
+/// the discard left it, nothing. Newer work is never overwritten.
+pub fn restore_backup(git: &Git, b: &Backup) -> Result<(), String> {
+    let mut data = Vec::with_capacity(b.files.len());
+    for s in &b.files {
+        if blob(git, &s.path, false)? != s.after {
+            return Err(format!("{} has changed since, so nothing was restored", s.path));
+        }
+        data.push(match &s.before {
+            Some(id) => Some(git.run_with(&["cat-file", "blob", id], None, &[], 512 << 20).map_err(why)?),
+            None => None,
+        });
+    }
+    for (s, data) in b.files.iter().zip(data) {
+        let full = git.root.join(&s.path);
+        let done = match data {
+            Some(bytes) => {
+                full.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&full, bytes))
+            }
+            None => std::fs::remove_file(&full),
+        };
+        done.map_err(|e| format!("{}: {e}", s.path))?;
     }
     Ok(())
 }
@@ -559,7 +756,7 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         let d = diff(&g, &f, Side::Unstaged).unwrap();
         assert_eq!(d.lines.iter().filter(|l| l.kind == crate::diff::LineKind::Hunk).count(), 2);
         // Stage the second hunk only.
-        toggle_hunk(&g, &f, Side::Unstaged, 1).unwrap();
+        toggle_parts(&g, &f, Side::Unstaged, &part(&g, &f, Side::Unstaged, 1, None)).unwrap();
         let cached = String::from_utf8(g.output(&["diff", "--cached"]).unwrap()).unwrap();
         assert!(cached.contains("+thirty") && !cached.contains("+two"), "{cached}");
         // The untracked file shows as all added, and stages whole.
@@ -567,14 +764,14 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         assert!(n.untracked());
         let nd = diff(&g, &n, Side::Unstaged).unwrap();
         assert!(nd.lines.iter().any(|l| l.kind == crate::diff::LineKind::Add && &*l.text == "hello"), "{nd:?}");
-        toggle_hunk(&g, &n, Side::Unstaged, 0).unwrap();
+        toggle_parts(&g, &n, Side::Unstaged, &part(&g, &n, Side::Unstaged, 0, None)).unwrap();
         // Unstage the staged hunk again from the staged side, then restage.
         let f2 = load(&g).unwrap().entries.into_iter().find(|e| &*e.path == "f.txt").unwrap();
-        toggle_hunk(&g, &f2, Side::Staged, 0).unwrap();
+        toggle_parts(&g, &f2, Side::Staged, &part(&g, &f2, Side::Staged, 0, None)).unwrap();
         assert!(
             !String::from_utf8(g.output(&["diff", "--cached", "--", "f.txt"]).unwrap()).unwrap().contains("thirty")
         );
-        toggle_hunk(&g, &f2, Side::Unstaged, 1).unwrap();
+        toggle_parts(&g, &f2, Side::Unstaged, &part(&g, &f2, Side::Unstaged, 1, None)).unwrap();
         let out =
             commit(&g, &message("second", "only the thirty hunk\nand new.txt"), &CommitOptions::default()).unwrap();
         assert!(out.ends_with("second"));
@@ -616,7 +813,7 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         assert!(shown.lines.iter().any(|l| &*l.text == "thirty"));
         assert!(!shown.lines.iter().any(|l| l.text.contains("    line 2")));
         // Staging hunk 0 still stages the indentation change.
-        toggle_hunk(&g, &f, Side::Unstaged, 0).unwrap();
+        toggle_parts(&g, &f, Side::Unstaged, &part(&g, &f, Side::Unstaged, 0, None)).unwrap();
         let cached = String::from_utf8(g.output(&["diff", "--cached"]).unwrap()).unwrap();
         assert!(cached.contains("+    line 2") && !cached.contains("thirty"), "{cached}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -631,6 +828,11 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         // Reverse (unstage) keeping "-old": +lines unchosen become context.
         let r = select_lines(h, &[1], true);
         assert_eq!(r, b"@@ -1,3 +1,3 @@\n ctx\n-old\n new\n more\n".to_vec());
+        // A dropped last line takes "no newline" with it.
+        let h = b"@@ -1 +1,3 @@\n a\n+b\n+c\n\\ No newline at end of file\n";
+        assert_eq!(select_lines(h, &[1], false), b"@@ -1 +1,3 @@\n a\n+b\n".to_vec());
+        assert_eq!(shift_header(b"@@ -10,2 +12,3 @@ fn x\n", 0, -2), b"@@ -10,2 +10,3 @@ fn x\n".to_vec());
+        assert_eq!(shift_header(b"@@ -9 +9 @@\n", 1, 0), b"@@ -10 +9 @@\n".to_vec());
     }
 
     /// Stage two of three added lines, then discard the rest and undo it.
@@ -643,7 +845,7 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         std::fs::write(dir.join("f.txt"), "a\nb\nx1\nx2\nx3\n").unwrap();
         let e = load(&g).unwrap().entries.remove(0);
         // Body lines: " a"? With -U3 the hunk is " a\n b\n+x1\n+x2\n+x3".
-        toggle_lines(&g, &e, Side::Unstaged, 0, &[2, 4]).unwrap();
+        toggle_parts(&g, &e, Side::Unstaged, &part(&g, &e, Side::Unstaged, 0, Some(&[2, 4]))).unwrap();
         let staged = String::from_utf8(g.output(&["show", ":f.txt"]).unwrap()).unwrap();
         assert_eq!(staged, "a\nb\nx1\nx3\n");
         // Unstage x3 again from the staged side.
@@ -651,7 +853,7 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         let sd = diff(&g, &e, Side::Staged).unwrap();
         let x3 =
             sd.lines.iter().filter(|l| l.kind != crate::diff::LineKind::Hunk).position(|l| &*l.text == "x3").unwrap();
-        toggle_lines(&g, &e, Side::Staged, 0, &[x3]).unwrap();
+        toggle_parts(&g, &e, Side::Staged, &part(&g, &e, Side::Staged, 0, Some(&[x3]))).unwrap();
         assert_eq!(String::from_utf8(g.output(&["show", ":f.txt"]).unwrap()).unwrap(), "a\nb\nx1\n");
         // Discard the unstaged rest (and an untracked file), then undo.
         std::fs::write(dir.join("junk.txt"), "junk\n").unwrap();
@@ -674,6 +876,215 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The part of a file's diff as the window shows it.
+    fn part(g: &Git, e: &Entry, side: Side, hunk: usize, lines: Option<&[usize]>) -> Vec<Part> {
+        vec![Part::of(&diff(g, e, side).unwrap(), hunk, lines.map(<[usize]>::to_vec)).unwrap()]
+    }
+
+    fn entry(g: &Git, path: &str) -> Entry {
+        load(g).unwrap().entries.into_iter().find(|e| &*e.path == path).unwrap()
+    }
+
+    /// Thirty numbered lines, with changes far enough apart for three hunks.
+    fn three_hunks(g: &Git) -> String {
+        let base: Vec<String> = (1..=30).map(|i| format!("line {i}")).collect();
+        std::fs::write(g.root.join("f.txt"), base.join("\n") + "\n").unwrap();
+        stage(g, &["f.txt"]).unwrap();
+        commit(g, "first", &CommitOptions::default()).unwrap();
+        let mut now = base;
+        now[28] = "LINE 29".into();
+        now.insert(15, "added B".into());
+        now.insert(15, "added A".into());
+        now.remove(1);
+        let text = now.join("\n") + "\n";
+        std::fs::write(g.root.join("f.txt"), &text).unwrap();
+        text
+    }
+
+    fn read(g: &Git, f: &str) -> String {
+        std::fs::read_to_string(g.root.join(f)).unwrap()
+    }
+
+    /// Discard the middle hunk, then one line of the last: the rest of the
+    /// file stays, and each undo brings back exactly what went.
+    #[test]
+    fn discard_a_hunk_and_a_line() {
+        let (dir, g) = repo("parts");
+        let all = three_hunks(&g);
+        let e = entry(&g, "f.txt");
+        let b1 = discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 1, None)).unwrap();
+        let without = all.replace("added A\nadded B\n", "");
+        assert_eq!(read(&g, "f.txt"), without);
+        // Only the new line of the last change goes; the old one is gone still.
+        let p = part(&g, &e, Side::Unstaged, 1, None);
+        assert_eq!(p[0].counts(), (1, 1));
+        let d = diff(&g, &e, Side::Unstaged).unwrap();
+        let at = hunk_body(&d, 1).iter().position(|l| l.0 == LineKind::Add).unwrap();
+        let b2 = discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 1, Some(&[at]))).unwrap();
+        assert_eq!(read(&g, "f.txt"), without.replace("LINE 29\n", ""));
+        restore_backup(&g, &b2).unwrap();
+        assert_eq!(read(&g, "f.txt"), without);
+        restore_backup(&g, &b1).unwrap();
+        assert_eq!(read(&g, "f.txt"), all);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same text in many places: a part still lands where it was shown,
+    /// for staging and for discarding, with earlier hunks left out.
+    #[test]
+    fn parts_land_where_they_were_shown() {
+        let (dir, g) = repo("repeats");
+        let block = "{\n    same\n    same\n    same\n}\n".repeat(12);
+        std::fs::write(dir.join("f.txt"), &block).unwrap();
+        stage(&g, &["f.txt"]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        // Two lines go at the top, one comes at line 38 of the original.
+        let mut lines: Vec<&str> = block.lines().collect();
+        lines.insert(37, "    same");
+        lines.drain(1..5);
+        std::fs::write(dir.join("f.txt"), lines.join("\n") + "\n").unwrap();
+        let e = entry(&g, "f.txt");
+        let d = diff(&g, &e, Side::Unstaged).unwrap();
+        let last = d.lines.iter().filter(|l| l.kind == LineKind::Hunk).count() - 1;
+        assert!(last > 0);
+        toggle_parts(&g, &e, Side::Unstaged, &part(&g, &e, Side::Unstaged, last, None)).unwrap();
+        let mut want: Vec<&str> = block.lines().collect();
+        want.insert(37, "    same");
+        let staged = String::from_utf8(g.output(&["show", ":f.txt"]).unwrap()).unwrap();
+        assert_eq!(staged, want.join("\n") + "\n", "staged at its own place");
+        unstage(&g, &["f.txt"]).unwrap();
+        let e = entry(&g, "f.txt");
+        discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, last, None)).unwrap();
+        let mut want: Vec<&str> = block.lines().collect();
+        want.drain(1..5);
+        assert_eq!(read(&g, "f.txt"), want.join("\n") + "\n", "discarded at its own place");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file changed after its diff was shown: number 1 is another hunk
+    /// now, so nothing is staged or discarded.
+    #[test]
+    fn a_part_that_is_no_longer_there_is_refused() {
+        let (dir, g) = repo("moved");
+        let all = three_hunks(&g);
+        let e = entry(&g, "f.txt");
+        let shown = part(&g, &e, Side::Unstaged, 1, None);
+        let newer = all.replace("line 10\n", "line 10, edited\n");
+        std::fs::write(dir.join("f.txt"), &newer).unwrap();
+        for r in [toggle_parts(&g, &e, Side::Unstaged, &shown), discard_parts(&g, &e, &shown).map(|_| ())] {
+            let m = r.unwrap_err();
+            assert!(m.contains("changed since this diff was shown"), "{m}");
+        }
+        assert_eq!(read(&g, "f.txt"), newer);
+        assert!(!entry(&g, "f.txt").in_staged());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// New files (untracked, also with a name git quotes) lose single lines;
+    /// all of their lines are the file. A deletion comes back as a whole.
+    #[test]
+    fn discard_parts_of_new_and_deleted_files() {
+        let (dir, g) = repo("new-parts");
+        std::fs::write(dir.join("old.txt"), "a\nb\n").unwrap();
+        stage(&g, &["old.txt"]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        let name = "n\u{e4}w file.txt";
+        std::fs::write(dir.join(name), "one\ntwo\nthree").unwrap();
+        let e = entry(&g, name);
+        discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, Some(&[1]))).unwrap();
+        assert_eq!(read(&g, name), "one\nthree");
+        assert!(entry(&g, name).untracked(), "still untracked");
+        let b = discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, None)).unwrap();
+        assert!(!dir.join(name).exists());
+        restore_backup(&g, &b).unwrap();
+        assert_eq!(read(&g, name), "one\nthree");
+        std::fs::remove_file(dir.join("old.txt")).unwrap();
+        let e = entry(&g, "old.txt");
+        let m = discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, Some(&[0]))).unwrap_err();
+        assert!(m.contains("comes back as a whole"), "{m}");
+        discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, None)).unwrap();
+        assert_eq!(read(&g, "old.txt"), "a\nb\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows line endings survive a partial discard, and what is staged is
+    /// not touched by it.
+    #[test]
+    fn discard_a_part_keeps_line_endings_and_the_index() {
+        let (dir, g) = repo("crlf-part");
+        g.output(&["config", "core.autocrlf", "true"]).unwrap();
+        std::fs::write(dir.join("f.txt"), "a\r\nb\r\nc\r\n").unwrap();
+        stage(&g, &["f.txt"]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        std::fs::write(dir.join("f.txt"), "a\r\nb\r\nc\r\nstaged\r\n").unwrap();
+        stage(&g, &["f.txt"]).unwrap();
+        let index = g.output(&["show", ":f.txt"]).unwrap();
+        std::fs::write(dir.join("f.txt"), "a\r\nb\r\nc\r\nstaged\r\nx\r\ny\r\n").unwrap();
+        let e = entry(&g, "f.txt");
+        let d = diff(&g, &e, Side::Unstaged).unwrap();
+        let x = hunk_body(&d, 0).iter().position(|l| l.1.trim_end() == "x").unwrap();
+        discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, Some(&[x]))).unwrap();
+        assert_eq!(read(&g, "f.txt"), "a\r\nb\r\nc\r\nstaged\r\ny\r\n");
+        assert_eq!(g.output(&["show", ":f.txt"]).unwrap(), index);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Undo brings back the very bytes that were discarded, whatever Git's
+    /// filters make of them (line endings here; LFS works the same way).
+    #[test]
+    fn undo_restores_the_exact_bytes() {
+        let (dir, g) = repo("bytes");
+        std::fs::write(dir.join("f.txt"), "one\r\ntwo\r\n").unwrap();
+        g.output(&["config", "core.autocrlf", "true"]).unwrap();
+        stage(&g, &["f.txt"]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        let mine = b"one\r\nTWO\r\nmixed\n";
+        std::fs::write(dir.join("f.txt"), mine).unwrap();
+        let b = discard(&g, &load(&g).unwrap().entries).unwrap();
+        assert_eq!(std::fs::read(dir.join("f.txt")).unwrap(), b"one\r\ntwo\r\n");
+        restore_backup(&g, &b).unwrap();
+        assert_eq!(std::fs::read(dir.join("f.txt")).unwrap(), mine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Work done after a discard is never overwritten by its undo.
+    #[test]
+    fn undo_refuses_over_newer_edits() {
+        let (dir, g) = repo("newer");
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        stage(&g, &["f.txt"]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        std::fs::write(dir.join("f.txt"), "discarded\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "discarded too\n").unwrap();
+        let b = discard(&g, &load(&g).unwrap().entries).unwrap();
+        std::fs::write(dir.join("f.txt"), "newer work\n").unwrap();
+        let e = restore_backup(&g, &b).unwrap_err();
+        assert!(e.contains("f.txt has changed since"), "{e}");
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "newer work\n");
+        assert!(!dir.join("new.txt").exists(), "all or nothing");
+        // With the newer work out of the way it goes through.
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        restore_backup(&g, &b).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "discarded\n");
+        assert_eq!(std::fs::read_to_string(dir.join("new.txt")).unwrap(), "discarded too\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Discarding a deletion brings the file back; its undo deletes it again.
+    #[test]
+    fn undo_of_a_discarded_deletion() {
+        let (dir, g) = repo("deletion");
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        stage(&g, &["f.txt"]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        std::fs::remove_file(dir.join("f.txt")).unwrap();
+        let b = discard(&g, &load(&g).unwrap().entries).unwrap();
+        assert!(dir.join("f.txt").exists());
+        restore_backup(&g, &b).unwrap();
+        assert!(!dir.join("f.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Part of an untracked file can be staged.
     #[test]
     fn partial_staging_of_an_untracked_file() {
@@ -683,7 +1094,7 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         commit(&g, "first", &CommitOptions::default()).unwrap();
         std::fs::write(dir.join("n.txt"), "one\ntwo\n").unwrap();
         let e = load(&g).unwrap().entries.into_iter().find(|e| &*e.path == "n.txt").unwrap();
-        toggle_lines(&g, &e, Side::Unstaged, 0, &[1]).unwrap();
+        toggle_parts(&g, &e, Side::Unstaged, &part(&g, &e, Side::Unstaged, 0, Some(&[1]))).unwrap();
         assert_eq!(String::from_utf8(g.output(&["show", ":n.txt"]).unwrap()).unwrap(), "two\n");
         let _ = std::fs::remove_dir_all(&dir);
     }

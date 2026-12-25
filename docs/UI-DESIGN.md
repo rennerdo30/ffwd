@@ -79,8 +79,11 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - **Unstaged** (with **Stage all**) and **Staged** (with **Unstage all**): one row per file, with a status letter (A, M, D, R, U), its name and its folder.
   - Below them, the commit box: a subject (its length turns amber past 50 characters and red past 72), a multi-line description, **Amend**, and the **Commit** button (`Ctrl+Enter`).
 - **Right:** the selected file's diff.
-  - Every hunk header has a **Stage hunk** or **Unstage hunk** button.
-  - Single lines: `Space` (or a click) picks a `+` or `−` line, and `S` (or the **Stage N lines** button) stages the picked lines, also across hunks and in new files.
+  - Every hunk header has a **Stage hunk** or **Unstage hunk** button, and on the unstaged side a bin that discards the hunk.
+  - Single lines: `Space` (or a click) picks a `+` or `−` line, and `S` (or the **Stage N lines** button) stages the picked lines, also across hunks and in new files. **Discard…** beside it (or `Delete`) discards them; with nothing picked, `Delete` in the diff means the hunk under the line cursor. While lines are picked these buttons take the place of the bar's switches.
+  - A right click on a hunk header or a line has the same actions.
+  - **Discarding asks first** and says what goes ("Discard this hunk of theme.rs? 2 new lines go, 1 old line comes back."). The notice's button, or the same action again within 4 s, does it.
+  - **What is done is what was shown:** staging, unstaging and discarding a part compare it with the file as it is now. If that hunk is no longer there, nothing happens and the diff shows the new state (FF-74).
 - **Keys:**
   - `↑ ↓` move through both lists as one.
   - `Space` or `Enter` stages or unstages the selected file; a double click does the same.
@@ -88,7 +91,7 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - Typing a letter in a list starts the subject.
   - `Ctrl+Enter` commits from anywhere in the view.
   - `Delete` discards the selected file's unstaged changes, or deletes a new file. The first press names what will be lost; a second press within 4 s discards it.
-  - `Ctrl+Z` undoes the discard: the content was saved in Git's object store first.
+  - `Ctrl+Z` undoes the discard: the file's exact bytes were saved in Git's object store first (no filters, so line endings and LFS files come back as they were). If the file was edited since, nothing is overwritten and the undo stays available.
   - `I` adds an untracked file to `.gitignore`.
   - `Ctrl+R` cycles through the last 20 commit messages.
 - **Amend** fills an empty message with the last commit's message. **Skip hooks** commits with `--no-verify`.

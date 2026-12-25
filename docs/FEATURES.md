@@ -55,7 +55,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Stage by file, line, chunk; sub-chunk in entire-file mode | **Built** | Files, hunks and picked lines, also across hunks and in new files |
 | Stage and unstage by drag and drop; Stage All | Partial | Stage all, Unstage all, double click and Space are built |
 | Side-by-side view in local changes | **Built** | The diff bar's button switches (the same choice as the history's); hunk buttons, picking lines by click and the line cursor work side by side too |
-| Discard (file, hunk, lines), reset a file to a revision | Partial | Discarding a file is built: it asks first and `Ctrl+Z` undoes it. Hunks, lines and revisions come later |
+| Discard (file, hunk, lines), reset a file to a revision | Partial | Files, hunks and picked lines: each asks first, says what goes, and `Ctrl+Z` undoes it. Resetting to a revision comes later |
 | Hide untracked (remembered), show ignored files | **Built** | The Unstaged list's **…**: hide untracked files (the header counts them), show ignored files (a wholly ignored folder is one row, letter I); both remembered |
 | Add to `.gitignore` (file, folder, pattern), template picker | Partial | Adding a file (`I`) is built |
 | Commit, amend (shows the last commit's changes), commit and push, push after commit | Partial | Commit and amend (fills the last message) are built; the **Push** checkbox under the message pushes after each commit (remembered) |

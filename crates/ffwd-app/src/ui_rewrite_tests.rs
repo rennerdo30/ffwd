@@ -10,13 +10,13 @@ const H: usize = 800;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A window on a real repository, fed by its workers.
-struct Live {
-    ui: Ui,
+pub(super) struct Live {
+    pub(super) ui: Ui,
     rx: mpsc::Receiver<(u64, Msg)>,
 }
 
 impl Live {
-    fn open(dir: &Path) -> Option<Live> {
+    pub(super) fn open(dir: &Path) -> Option<Live> {
         let mut te = TextEngine::new();
         let f = load_fonts(&mut te)?;
         let (tx, rx) = mpsc::channel::<(u64, Msg)>();
@@ -37,7 +37,7 @@ impl Live {
         Some(live)
     }
 
-    fn wait(&mut self, what: &str, done: impl Fn(&Ui) -> bool) {
+    pub(super) fn wait(&mut self, what: &str, done: impl Fn(&Ui) -> bool) {
         let until = Instant::now() + PATIENCE;
         while !done(&self.ui) {
             let left = until.saturating_duration_since(Instant::now());
@@ -57,7 +57,7 @@ impl Live {
     }
 }
 
-fn git(root: PathBuf) -> Git {
+pub(super) fn git(root: PathBuf) -> Git {
     Git { root }
 }
 
@@ -65,13 +65,13 @@ fn rev(g: &Git, r: &str) -> String {
     String::from_utf8(g.output(&["rev-parse", r]).unwrap()).unwrap().trim().to_string()
 }
 
-fn commit(g: &Git, file: &str) {
+pub(super) fn commit(g: &Git, file: &str) {
     std::fs::write(g.root.join(file), file).unwrap();
     g.output(&["add", "."]).unwrap();
     g.output(&["commit", "-q", "-m", &format!("add {file}")]).unwrap();
 }
 
-fn configure(g: &Git) {
+pub(super) fn configure(g: &Git) {
     for a in [
         ["config", "user.name", "ffwd test"],
         ["config", "user.email", "test@example.invalid"],
@@ -82,7 +82,7 @@ fn configure(g: &Git) {
     }
 }
 
-fn scratch(name: &str) -> PathBuf {
+pub(super) fn scratch(name: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!("ffwd-ui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
