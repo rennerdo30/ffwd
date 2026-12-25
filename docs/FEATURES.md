@@ -13,7 +13,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Feature | ffwd | Notes |
 |---|---|---|
 | Commit list with branch graph, ref labels, avatars | **Built** | Streamed; avatars are initials so far |
-| Labels in their graph colours, compact labels | Partial | Chips are coloured by kind |
+| Labels in their graph colours, compact labels | Partial | Chips after the subject, their icons coloured by kind |
 | Stashes shown in the commit list (can be hidden) | **Built** | Each stash is a row on its base commit with a stash label and the stash menu; the list title's menu hides them |
 | Highlight commits to push and to pull | **Built** | ↑ before commits to push, ↓ before commits to pull (against the upstream) |
 | Branch filter: active branch (`Ctrl+Shift+A`), several branches, auto-switch on checkout | Partial | The list title switches to the current branch only (per tab; follows checkouts); several branches come later |
@@ -21,13 +21,14 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Collapse merges and branches in the graph (arrow keys, collapse all) | M2 | |
 | "First parent" view mode | M2 | The diff already offers first-parent |
 | Pin (star) branches and tags | M2 | |
-| Message prefixes highlighted (`feat:`, `fix:`) | **Built** | Conventional-commit prefixes (`feat:`, `fix(ui)!:`) in the accent colour; ordinary colons stay plain |
+| Message prefixes highlighted (`feat:`, `fix:`) | **Built** | Conventional-commit prefixes (`feat:`, `fix(ui)!:`) a step quieter than the words after them; ordinary colons stay plain |
 | Icon when a commit has a description | Partial | "…" after the subject |
 | Simplified graph tooltip on merge nodes; highlight the node under the mouse | M2 | |
 | Commit-link hover shows commit details | M2 | |
 | Double-click a label to check it out | **Built** | Row or sidebar |
 | Space: commit details popup or large side-by-side view | **Built** | Space (or the diff bar's expand button) gives the selected commit's details and diff the whole main area; Space, Esc or the button brings the history back |
 | Collapsible details (`Ctrl+Shift+D`), vertical layout, one-line list layout | Partial | Below/beside layout is built |
+| Read a long commit description in full | **Built** | It scrolls in the commit header |
 | Compare two selected commits (swap order); compare a commit with local changes | Partial | Commit menu: *Mark for comparison*, then *Compare with …* on another commit; the details list the files between them with their diffs, **Swap** and **Close** in the header. A commit against local changes comes later |
 | Open a commit for review in its own window | M2 | |
 | Open a commit in the hosting site's web page | **Built** | Commit menu: Open on <host>, Copy web link (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea-style) |
@@ -54,14 +55,14 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Stage by file, line, chunk; sub-chunk in entire-file mode | **Built** | Files, hunks and picked lines, also across hunks and in new files |
 | Stage and unstage by drag and drop; Stage All | Partial | Stage all, Unstage all, double click and Space are built |
 | Side-by-side view in local changes | **Built** | The diff bar's button switches (the same choice as the history's); hunk buttons, picking lines by click and the line cursor work side by side too |
-| Discard (file, lines), reset a file to a revision | Partial | Discarding a file is built: it asks first and `Ctrl+Z` undoes it |
+| Discard (file, hunk, lines), reset a file to a revision | Partial | Discarding a file is built: it asks first and `Ctrl+Z` undoes it. Hunks, lines and revisions come later |
 | Hide untracked (remembered), show ignored files | **Built** | The Unstaged list's **…**: hide untracked files (the header counts them), show ignored files (a wholly ignored folder is one row, letter I); both remembered |
 | Add to `.gitignore` (file, folder, pattern), template picker | Partial | Adding a file (`I`) is built |
 | Commit, amend (shows the last commit's changes), commit and push, push after commit | Partial | Commit and amend (fills the last message) are built; the **Push** checkbox under the message pushes after each commit (remembered) |
 | Subject length reminder and limit, wrap at ruler, auto-growing description | Partial | The length reminder (50, 72) is built |
 | Spell check of the message | M2 | |
 | Recent messages, commit templates, `prepare-commit-msg` draft | Partial | Recent messages (`Ctrl+R`, the last 20) are built |
-| `Co-authored-by` autocomplete, `--signoff` | M2 | |
+| `Co-authored-by` autocomplete, `--signoff` | M2 | `--signoff` is ready in the core; the commit box has no switch for it yet |
 | GPG and SSH signing | M1 | Through `git`, so the user's config applies |
 | Skip hooks; show the hook's output; keep the message when a hook fails | **Built** | |
 | Warning for large files not in LFS | M2 | |
@@ -82,6 +83,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Change the tracking branch; track a remote branch (stash and re-apply) | Partial | Branch menu: *Set upstream…* / *Change upstream…* (checks the remote branch exists, then `git branch --set-upstream-to`). Stash and re-apply come with FF-38 |
 | Fast-forward a branch without checking it out; several at once | M2 | |
 | Select stale local branches | M2 | |
+| Annotated and signed tags (with a message) | M1 | Tags are lightweight so far; the core takes a message |
 | Tags: create (`Ctrl+Shift+G`), delete, push one or many | **Built** | Create, delete, push and delete on the remote, one or several (pick them in the sidebar) |
 | Delete remote branches; create and delete remote repositories | M1 | |
 | Remember which sidebar items are expanded, per repository | **Built** | |
@@ -99,6 +101,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Squash, drop, cherry-pick several commits | M2 | |
 | Cherry-pick and revert, merge commits too | Partial | Single commits are built; merge commits come later |
 | Reset soft, mixed, hard | **Built** | Backup ref before every reset |
+| Undo button for reset, rebase and merge | M1 | The backup refs exist; the notice still names the `git` command to type |
 | Revert one file's bad merge resolution | M2 | |
 | Git-flow (option to not merge a release into develop) | M3 | |
 | Bisect: good and bad marks in colour, clickable refs in the status bar | M2 | |
@@ -118,6 +121,8 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Feature | ffwd | Notes |
 |---|---|---|
 | Fetch, pull, push with progress | **Built** | |
+| Force push, only when the remote is unchanged (`--force-with-lease`) | M1 | Missing: after amend, rebase or reset of a pushed branch, Push is rejected |
+| Push to all remotes at once | M2 | |
 | Cancel a running operation | **Built** | The busy button (or the palette) cancels; git and every helper it started end (job object on Windows) |
 | Automatic fetch; prune on fetch | **Built** | Every 10 minutes by default (Settings: Off, 5, 10, 30 min); quiet unless something new arrives; never asks for credentials; fetch prunes |
 | Ahead and behind badges on the toolbar | **Built** | |
@@ -157,6 +162,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Image diff: PNG, JPEG, WebP, TGA, SVG, HEIC; swipe and onion; exact pixel diff, 16-bit | Partial | PNG and JPEG before and after, side by side, with size and bytes; other formats, swipe, onion and pixel diff come later |
 | Binary and LFS file views | M2 | |
 | Submodule diff that lists its commits | M2 | |
+| Remove a stale `.git/index.lock` (asks first) | M2 | |
 | Large diffs loaded on request | **Built** | Capped; paging in M1 |
 
 ## 10. Merge conflict resolver (FF-42)

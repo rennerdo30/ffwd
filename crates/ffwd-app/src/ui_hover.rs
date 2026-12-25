@@ -214,11 +214,11 @@ impl Ui {
         if !enabled {
             (BG_PANEL(), TEXT_4())
         } else if self.is_pressed(h) {
-            (ffwd_render::mix(ACCENT(), 0x000000, DARKER), ACCENT_TEXT())
+            (ffwd_render::mix(PRIMARY(), 0x000000, DARKER), ACCENT_TEXT())
         } else if self.is_hot(h) {
-            (ffwd_render::mix(ACCENT(), 0xffffff, LIGHTER), ACCENT_TEXT())
+            (ffwd_render::mix(PRIMARY(), 0xffffff, LIGHTER), ACCENT_TEXT())
         } else {
-            (ACCENT(), ACCENT_TEXT())
+            (PRIMARY(), ACCENT_TEXT())
         }
     }
 

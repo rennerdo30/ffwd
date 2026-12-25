@@ -528,6 +528,9 @@ impl Ui {
     pub(super) fn commit_changes(&mut self) {
         let c = &self.r.changes;
         let staged = self.side_len(Side::Staged);
+        if c.conflicts > 0 {
+            return self.set_notice("Resolve the conflicts first: Git does not commit while there are any.".into());
+        }
         if staged == 0 && !c.amend {
             return self.set_notice("Nothing is staged: stage files first (Space), or tick Amend.".into());
         }
@@ -1504,7 +1507,7 @@ impl Ui {
             None if staged == 1 => "Commit 1 file".to_string(),
             None => format!("Commit {staged} files"),
         };
-        let can = self.r.changes.busy.is_none() && (staged > 0 || amend);
+        let can = self.r.changes.busy.is_none() && self.r.changes.conflicts == 0 && (staged > 0 || amend);
         let kc = "Ctrl ↵";
         let kw = self.te.measure(ui, self.pf(10.5), kc);
         let w = self.te.measure(semi, self.pf(12.5), &label) + kw + self.pf(40.0);

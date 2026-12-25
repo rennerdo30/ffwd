@@ -143,7 +143,7 @@ fn stale(ui: &mut Ui, screen: &mut [u32]) -> Option<String> {
     ui.paint(&mut Canvas::new(&mut fresh, W, H), true);
     let (mut x0, mut y0, mut x1, mut y1) = (W, H, 0, 0);
     for (i, (a, b)) in screen.iter().zip(&fresh).enumerate() {
-        if a != b {
+        if !super::tests::same_colour(*a, *b) {
             let (x, y) = (i % W, i / W);
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
@@ -156,14 +156,16 @@ fn stale(ui: &mut Ui, screen: &mut [u32]) -> Option<String> {
     moved.map(|(a, b)| format!("wrong click targets:\n    {a}\n  instead of\n    {b}"))
 }
 
+/// One window per screen; the messages arrive one after the other, as they
+/// do while it is open.
 fn check(style: &str, screens: &[&str], bad: &mut Vec<String>) {
     for screen in screens {
+        let Some(mut ui) = demo_ui(style) else { return };
+        if demo::apply_screen(&mut ui, screen) != Ok(false) {
+            continue;
+        }
+        let mut px = vec![0u32; W * H];
         for (what, apply) in messages() {
-            let Some(mut ui) = demo_ui(style) else { return };
-            if demo::apply_screen(&mut ui, screen) != Ok(false) {
-                continue;
-            }
-            let mut px = vec![0u32; W * H];
             ui.paint(&mut Canvas::new(&mut px, W, H), true);
             apply(&mut ui);
             if let Some(r) = stale(&mut ui, &mut px) {

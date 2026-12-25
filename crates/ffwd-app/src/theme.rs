@@ -199,6 +199,8 @@ define_palette! {
     TEXT_4(text_4) = 0x777c86, 0x7f838d;
     /// ffwd's one accent (the logo's colour).
     ACCENT(accent) = 0xe0a23e, 0xc27d18;
+    /// The primary button's fill (dark text on it: ACCENT_TEXT).
+    PRIMARY(primary) = 0xe0a23e, 0xeab04a;
     /// Text on an accent fill.
     ACCENT_TEXT(accent_text) = 0x171108, 0x171108;
     /// Accent-coloured text on dark backgrounds.

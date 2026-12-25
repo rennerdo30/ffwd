@@ -349,9 +349,14 @@ impl Ui {
     /// Compact bottom footer strip holding secondary views in `List` style.
     fn view_list_footer_rect(&self) -> Rect {
         let p = self.side_panel();
-        let h = self.px(36.0);
+        let rows = self.views().len().saturating_sub(2).div_ceil(Self::FOOTER_COLS) as i32;
+        let h = self.px(28.0) * rows + self.px(8.0);
         Rect::new(p.x, p.bottom() - h, p.w, h)
     }
+
+    /// Secondary views side by side in the footer: more take a second row,
+    /// so each keeps its name.
+    const FOOTER_COLS: usize = 3;
 
     /// List style rects in the exact order of `views()`:
     /// - Primary workspace views (`Local Changes`, `All Commits`) at the top.
@@ -371,10 +376,16 @@ impl Ui {
         let sec = n.saturating_sub(primary) as i32;
         if sec > 0 {
             let f = self.view_list_footer_rect().inset(self.px(6.0), self.px(4.0));
+            let max = Self::FOOTER_COLS as i32;
+            let rows = (sec + max - 1) / max;
+            // Two rows of two rather than three and one.
+            let cols = if rows > 1 { (sec + rows - 1) / rows } else { sec };
+            let h = f.h / rows;
             for k in 0..sec {
-                let x0 = f.x + f.w * k / sec;
-                let x1 = f.x + f.w * (k + 1) / sec;
-                rects.push(Rect::new(x0, f.y, (x1 - x0).max(1), f.h));
+                let (c, r) = (k % cols, k / cols);
+                let x0 = f.x + f.w * c / cols;
+                let x1 = f.x + f.w * (c + 1) / cols;
+                rects.push(Rect::new(x0, f.y + r * h, (x1 - x0).max(1), h));
             }
         }
         rects
@@ -537,9 +548,15 @@ impl Ui {
                 self.view_badge(cv, r.right() as f32 - self.pf(3.0), r.y as f32 + self.pf(9.0), &v);
             }
             let fs = self.pf(10.5);
-            let tw = self.te.measure(ui, fs, v.name);
+            // One word fits under an icon; the full names do not.
+            let name = match v.key {
+                "changes" => "Changes",
+                "all" => "History",
+                _ => v.name,
+            };
+            let tw = self.te.measure(ui, fs, name);
             let tc = if on { TEXT() } else { TEXT_3() };
-            self.te.draw(cv, ui, fs, cx - tw / 2.0, r.y as f32 + self.pf(41.0), v.name, tc, r.w as f32);
+            self.te.draw(cv, ui, fs, cx - tw / 2.0, r.y as f32 + self.pf(41.0), name, tc, r.w as f32);
         }
     }
 
@@ -1652,26 +1669,81 @@ mod tests {
 
     #[test]
     fn branches_group_into_folders() {
-        let refs = [r("main"), r("t3/a"), r("t3/b"), r("feat/x/y"), r("zed")];
+        let refs = [r("main"), r("t3/a"), r("t3/b"), r("feat/x/y"), r("zed"), r("ci/win/a"), r("ci/win/b")];
         let items: Vec<(String, &Ref)> = refs.iter().map(|x| (x.name.to_string(), x)).collect();
         let mut out = Vec::new();
         let mut collapsed = HashSet::new();
         tree(&mut out, items.clone(), 0, "b:", SideKind::Branch, &collapsed, false, false);
         let labels: Vec<(u8, &str)> = out.iter().map(|i| (i.depth, i.label.as_str())).collect();
+        // A folder with one branch is that branch; folders holding only one
+        // folder are one row (FF-68).
         assert_eq!(
             labels,
-            vec![(0, "feat"), (1, "x"), (2, "y"), (0, "t3"), (1, "a"), (1, "b"), (0, "main"), (0, "zed")]
+            [
+                (0, "ci/win"),
+                (1, "a"),
+                (1, "b"),
+                (0, "t3"),
+                (1, "a"),
+                (1, "b"),
+                (0, "feat/x/y"),
+                (0, "main"),
+                (0, "zed")
+            ]
         );
-        assert_eq!(out[5].key, "b:t3/b");
+        let keys: Vec<&str> = out.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys[..3], ["b:ci/win/", "b:ci/win/a", "b:ci/win/b"]);
+        assert_eq!((keys[5], keys[6]), ("b:t3/b", "b:feat/x/y"));
         assert!(out.iter().find(|i| i.label == "main").unwrap().current);
         // A collapsed folder hides its branches, but filtering opens it.
         collapsed.insert("b:t3/".to_string());
         let mut out = Vec::new();
         tree(&mut out, items.clone(), 0, "b:", SideKind::Branch, &collapsed, false, false);
-        assert!(!out.iter().any(|i| i.label == "a"));
+        assert!(!out.iter().any(|i| i.key == "b:t3/a"));
         let mut out = Vec::new();
         tree(&mut out, items, 0, "b:", SideKind::Branch, &collapsed, true, false);
-        assert!(out.iter().any(|i| i.label == "a"));
+        assert!(out.iter().any(|i| i.key == "b:t3/a"));
+    }
+
+    /// Where you are is the first branch, by its whole name, also when it
+    /// lives in a folder that is closed (FF-68).
+    #[test]
+    fn the_current_branch_comes_first() {
+        let mut te = TextEngine::new();
+        let Some(f) = load_fonts(&mut te) else { return };
+        let empty = crate::settings::Settings::parse("");
+        let sinks: SinkFactory = Arc::new(|_| Arc::new(|_| {}));
+        let mut ui = Ui::new(te, f, empty.clone(), empty, None, sinks, 1280, 800, 1.0);
+        let mut refs = vec![r("a"), r("work/one"), r("work/two"), r("work/three")];
+        refs[2].is_head = true;
+        ui.r.refs.refs = refs;
+        ui.side_collapsed.insert("b:work/".into());
+        ui.rebuild_side();
+        let shown: Vec<(&str, bool)> = ui.r.side.iter().map(|i| (i.label.as_str(), i.current)).collect();
+        assert_eq!(shown[..4], [("Branches", false), ("work/two", true), ("work", false), ("a", false)]);
+        assert_eq!(ui.r.side.iter().filter(|i| i.key == "b:work/two").count(), 1, "and only there");
+    }
+
+    /// One repository needs no tab strip; the second brings it, for both the
+    /// layout and the clicks, and closing it takes it away again (FF-68).
+    #[test]
+    fn the_tab_strip_shows_from_two_repositories_on() {
+        let mut te = TextEngine::new();
+        let Some(f) = load_fonts(&mut te) else { return };
+        let empty = crate::settings::Settings::parse("");
+        let sinks: SinkFactory = Arc::new(|_| Arc::new(|_| {}));
+        let (w, h) = (1280usize, 800usize);
+        let mut ui = Ui::new(te, f, empty.clone(), empty, Some((1, PathBuf::from("/demo/repo-a"))), sinks, w, h, 1.0);
+        let mut px = vec![0u32; w * h];
+        ui.paint(&mut Canvas::new(&mut px, w, h), true);
+        assert!(ui.lay.tabs.is_empty());
+        let without = ui.lay.side.y;
+        ui.open_tab(PathBuf::from("/demo/repo-b"));
+        ui.paint(&mut Canvas::new(&mut px, w, h), false);
+        assert!(ui.lay.side.y > without && ui.tab_at(20, ui.lay.tabs.y + 4) == Some(0));
+        ui.close_tab(1);
+        ui.paint(&mut Canvas::new(&mut px, w, h), false);
+        assert_eq!((ui.lay.side.y, ui.tab_at(20, without + 4)), (without, None));
     }
 
     #[test]

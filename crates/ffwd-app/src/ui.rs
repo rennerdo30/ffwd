@@ -163,6 +163,16 @@ struct DetailsHead {
     h: i32,
 }
 
+/// Where the columns of a history row start, and which show.
+struct Columns {
+    text_x: f32,
+    author_x: f32,
+    date_x: f32,
+    sha_x: f32,
+    author: bool,
+    sha: bool,
+}
+
 /// A ref label in a history row, measured before it is drawn.
 struct Chip {
     label: String,
@@ -4117,22 +4127,33 @@ impl Ui {
         rows[top..end].iter().map(|g| g.width.max(g.node + 1)).max().unwrap_or(1).clamp(1, 10)
     }
 
-    fn list_columns(&self) -> (f32, f32, f32, f32) {
-        // (text start, author x, date x, sha x)
+    /// Where the columns of a history row start. The subject is what the list
+    /// is for: in a narrow list the SHA, then the author, make room for it
+    /// (both are in the details of the selected commit).
+    fn list_columns(&self) -> Columns {
+        const SHA: f32 = 78.0;
+        const DATE: f32 = 96.0;
+        const AUTHOR: f32 = 138.0;
+        /// The CI dot, and the edge when there is no SHA after it.
+        const CI: f32 = 18.0;
+        const SUBJECT_MIN: f32 = 360.0;
         let l = self.lay.list;
-        let gx = l.x as f32 + self.pf(10.0);
-        let text_x = gx + self.graph_lanes_shown() as f32 * self.lane_w() + self.pf(10.0);
-        let sha_x = (l.right() - self.lay.scrollbar.w) as f32 - self.pf(78.0);
-        let date_x = sha_x - self.pf(96.0);
-        let author_x = date_x - self.pf(138.0);
-        (text_x, author_x, date_x, sha_x)
+        let text_x = l.x as f32 + self.pf(10.0) + self.graph_lanes_shown() as f32 * self.lane_w() + self.pf(10.0);
+        let right = (l.right() - self.lay.scrollbar.w) as f32;
+        let room = right - text_x;
+        let sha = room >= self.pf(SUBJECT_MIN + SHA + DATE + AUTHOR);
+        let author = room >= self.pf(SUBJECT_MIN + CI + DATE + AUTHOR) - self.pf(60.0);
+        let sha_x = right - self.pf(if sha { SHA } else { CI });
+        let date_x = sha_x - self.pf(if sha { DATE } else { DATE - CI });
+        let author_x = date_x - if author { self.pf(AUTHOR) } else { 0.0 };
+        Columns { text_x, author_x, date_x, sha_x, author, sha }
     }
 
     fn paint_list(&mut self, cv: &mut Canvas) {
         let l = self.lay.list;
         let clip = cv.clip();
         let ui = self.f.ui;
-        let (text_x, author_x, date_x, sha_x) = self.list_columns();
+        let cols = self.list_columns();
         let head = self.lay.list_head;
         if !clip.intersect(head).is_empty() && self.r.search.is_some() {
             self.paint_search_head(cv, head);
@@ -4194,7 +4215,7 @@ impl Ui {
                 }
                 let rr = Rect::new(body.x, y, body.w, self.lay.row_h);
                 let old = cv.set_clip(clip.intersect(body).intersect(rr));
-                self.paint_row(cv, row, rr, text_x, author_x, date_x, sha_x, ui);
+                self.paint_row(cv, row, rr, &cols, ui);
                 // A search dims what doesn't match; the matches stay bright.
                 if self.row_dimmed(row) {
                     cv.fill_alpha(rr, BG(), 120);
@@ -4224,18 +4245,8 @@ impl Ui {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn paint_row(
-        &mut self,
-        cv: &mut Canvas,
-        row: usize,
-        r: Rect,
-        text_x: f32,
-        author_x: f32,
-        date_x: f32,
-        sha_x: f32,
-        ui: FontId,
-    ) {
+    fn paint_row(&mut self, cv: &mut Canvas, row: usize, r: Rect, cols: &Columns, ui: FontId) {
+        let &Columns { text_x, author_x, date_x, sha_x, .. } = cols;
         let selected = row == self.r.sel;
         let bg = if selected {
             if self.focus == Focus::List { BG_SELECT() } else { BG_SELECT_DIM() }
@@ -4275,7 +4286,7 @@ impl Ui {
         }
         let c = c.clone();
         let max_x = author_x - self.pf(16.0);
-        let chips = self.row_chips(&c.id, (max_x - x) * 0.55);
+        let chips = self.row_chips(&c.id, (max_x - x) * 0.45);
         let chips_w: f32 = chips.iter().map(|k| k.w + self.pf(5.0)).sum();
         let merge = c.parents.len() > 1;
         let subj_color = if merge && !selected { TEXT_3() } else { TEXT() };
@@ -4290,7 +4301,7 @@ impl Ui {
             // "Has a description" marker.
             let mx = end + self.pf(7.0);
             for k in 0..3 {
-                cv.fill_circle(mx + k as f32 * self.pf(3.2), base - self.pf(3.2), self.pf(1.0), TEXT_4());
+                cv.fill_circle(mx + k as f32 * self.pf(3.2), (base - self.pf(3.2)).round(), self.pf(1.0), TEXT_4());
             }
             end = mx + self.pf(8.0);
         }
@@ -4301,11 +4312,16 @@ impl Ui {
         }
         // Who, when and which: there when looked for, quieter than the subject.
         let meta_c = if selected { TEXT_2() } else { TEXT_3() };
-        self.te.draw(cv, ui, self.pf(12.0), author_x, base, &c.author, meta_c, date_x - author_x - self.pf(12.0));
+        if cols.author {
+            let w = date_x - author_x - self.pf(12.0);
+            self.te.draw(cv, ui, self.pf(12.0), author_x, base, &c.author, meta_c, w);
+        }
         let when = fmt::relative(c.time, self.now, self.r.tz);
-        self.te.draw(cv, ui, self.pf(12.0), date_x, base, &when, meta_c, sha_x - date_x - self.pf(18.0));
+        self.te.draw(cv, ui, self.pf(12.0), date_x, base, &when, meta_c, sha_x - date_x - self.pf(12.0));
         let sha_c = if selected { TEXT_2() } else { TEXT_4() };
-        self.te.draw(cv, self.f.mono, self.pf(11.5), sha_x, base, &c.id.short(8), sha_c, self.pf(80.0));
+        if cols.sha {
+            self.te.draw(cv, self.f.mono, self.pf(11.5), sha_x, base, &c.id.short(8), sha_c, self.pf(80.0));
+        }
         // CI status before the SHA: quiet muted dot.
         if let Some((st, _)) = self.r.ci.get(&c.id) {
             let color = match st {
@@ -4313,7 +4329,8 @@ impl Ui {
                 ffwd_core::hosting::Ci::Running => MOD(),
                 ffwd_core::hosting::Ci::Failed => DEL(),
             };
-            cv.fill_circle(sha_x - self.pf(9.0), base - self.pf(3.8), self.pf(2.5), color);
+            let dot = if cols.sha { sha_x - self.pf(9.0) } else { sha_x + self.pf(8.0) };
+            cv.fill_circle(dot, (base - self.pf(3.8)).round(), self.pf(2.5), color);
         }
     }
 
@@ -4344,7 +4361,8 @@ impl Ui {
             };
             let (head, name) = (rf.is_head, rf.name.to_string());
             // Long names keep both ends: they often differ only at the end.
-            let (font, longest) = (if head { semi } else { ui }, self.pf(190.0));
+            let (font, longest) =
+                (if head { semi } else { ui }, self.pf(190.0).min(room - self.pf(25.0)).max(self.pf(84.0)));
             let label = fit_middle(&mut self.te, font, fs, &name, longest);
             let w = self.te.measure(font, fs, &label) + self.pf(25.0);
             if k == SHOWN || (k > 0 && used + w > room) {
@@ -4752,7 +4770,7 @@ impl Ui {
                     );
                 }
                 if n > self.file_rows_visible() {
-                    let more = format!("{} more · Tab to browse", n - self.file_rows_visible());
+                    let more = format!("scroll for {} more", n - self.file_rows_visible());
                     let mw = self.te.measure(ui, self.pf(11.0), &more);
                     self.te.draw(cv, ui, self.pf(11.0), d.right() as f32 - mw - pad, fbase, &more, TEXT_4(), mw + 2.0);
                 }
@@ -5466,7 +5484,7 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
 mod repaint_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -8844,7 +8862,7 @@ mod tests {
         g.output(&["add", "."]).unwrap();
         g.output(&["commit", "-q", "-m", "Short"]).unwrap();
         std::fs::write(dir.join("a.txt"), "b\n").unwrap();
-        let body = (1..=8).map(|i| format!("Line {i} of the body.")).collect::<Vec<_>>().join("\n");
+        let body = (1..=60).map(|i| format!("- Point {i} of the body")).collect::<Vec<_>>().join("\n");
         g.output(&["commit", "-q", "-am", &format!("Long\n\n{body}")]).unwrap();
         let (tx, rx) = mpsc::channel::<(u64, Msg)>();
         let tx = Arc::new(std::sync::Mutex::new(tx));
@@ -8874,12 +8892,21 @@ mod tests {
         pump(&mut ui, "the long commit", &shown("Long"));
         let mut screen = vec![0u32; 1280 * 800];
         ui.paint(&mut Canvas::new(&mut screen, 1280, 800), true);
-        let long_files = ui.files_rect().y;
-        assert!(ui.details_extra > 0, "a long body takes more room");
-        assert!(ui.details_extra <= (3.0 * ui.pf(19.0)).round() as i32 + 1, "at most five lines: {}", ui.details_extra);
+        let long_files = ui.files_rect();
+        assert!(long_files.bottom() <= ui.lay.info.bottom(), "the files keep their room below a long body");
+        // Longer than its room: the wheel scrolls it to the very end.
+        let head = ui.details_head();
+        assert_eq!(head.body.last().map(String::as_str), Some("- Point 60 of the body"), "nothing is cut off");
+        let (area, over) = ui.body_area;
+        assert!(over > 0 && over + head.fit == head.body.len(), "{over} + {} lines", head.fit);
+        ui.wheel(area.x + 40, area.y + 4, 1000.0);
+        assert_eq!(ui.r.body_top, over, "the last line can be read");
+        assert_partial_paint_is_full(&mut ui, &mut screen, "scrolled description");
+        let long_files = long_files.y;
         ui.key(Key::Down);
         pump(&mut ui, "the short commit", &shown("Short"));
-        assert!(ui.details_extra < 0, "no description: the author row moves up");
+        assert_eq!(ui.r.body_top, 0, "another commit starts at its top");
+        assert_eq!(ui.details_head().fit, 0, "no description takes no room");
         assert!(ui.files_rect().y < long_files, "the file list moves back up");
         assert_partial_paint_is_full(&mut ui, &mut screen, "short commit");
         ui.key(Key::Up);
@@ -10470,6 +10497,14 @@ mod tests {
         }
     }
 
+    /// Two pixels nobody can tell apart. Edges are computed in `f32`, whose
+    /// rounding depends on where on the screen a shape is, so a scrolled
+    /// copy and a repaint may differ by a shade; a stale pixel differs more.
+    pub(super) fn same_colour(a: u32, b: u32) -> bool {
+        const SHADES: u32 = 2;
+        [16, 8, 0].iter().all(|s| (a >> s & 0xff).abs_diff(b >> s & 0xff) <= SHADES)
+    }
+
     /// Paints the damage onto `screen` and checks it against a full paint.
     fn assert_partial_paint_is_full(ui: &mut Ui, screen: &mut [u32], name: &str) {
         let (w, h) = (ui.w, ui.h);
@@ -10479,7 +10514,7 @@ mod tests {
         // The status bar shows the last paint's time, so it differs
         // between any two paints; everything above it must match.
         let n = ui.lay.status.y.max(0) as usize * w;
-        let bad = screen[..n].iter().zip(&fresh[..n]).position(|(a, b)| a != b);
+        let bad = screen[..n].iter().zip(&fresh[..n]).position(|(a, b)| !same_colour(*a, *b));
         assert!(bad.is_none(), "after '{name}': pixel {:?} differs from a full paint", bad.map(|i| (i % w, i / w)));
     }
 

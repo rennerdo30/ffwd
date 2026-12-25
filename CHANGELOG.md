@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+A window that is easier to look at, a serious staging fix, and current dependencies.
+
+- **Text is evenly spaced:** letters sit at thirds of a pixel instead of being rounded to whole ones, which had made the gaps between them uneven in all of ffwd.
+- **Calmer colours, clearer steps:** softer text on a slightly lighter dark theme (the last releases had gone back to near-white on near-black), a white light theme, and two surfaces, chrome and content, instead of six with lines around them.
+- **History:** every subject starts at the same place, with branches and tags after it. Dates are short ("yesterday", "27 Nov"). In a narrow list the SHA and then the author make room for the subject.
+- **Commit details:** who and when follow the subject, and the whole description can be read: a long one scrolls. The file list scrolls with the wheel.
+- **Sidebar:** the branch you are on comes first, a folder with one branch is one row, and Files, Activity, Reflog and Agents carry their names.
+- **Less around it:** no tab strip while one repository is open (its name in the top bar opens another; a right click there has the tab menu), and no empty status bar.
+- **One filled button per view** for its main action. Commit is off while a merge still has conflicts, since Git refuses it.
+- **Local Changes** has the same Unified | Split switch as the history.
 - **Fix, staging the wrong hunk:** in Local Changes, hovering the second (or a later) hunk's **Stage hunk** button and clicking it staged the first hunk instead. Buttons now always act on the hunk they belong to; the same goes for **Unstage hunk**, side by side, and the conflict resolver, where hovering one conflict's buttons made the others stop answering.
 - **Fix, hidden history:** a right click or a key in Files, Activity, Reflog or an interactive rebase no longer acts on the commit list behind it (it could open the menu of a commit you did not see, move its selection, or open a search bar nobody could see). `End` in a file goes to its end.
 - **Fix, stale parts of the window:** the commit count in the sidebar follows the history while it loads, a stopped merge or rebase shows in the sidebar at once, the diff's title follows the selected file in Local Changes, the tabs in Files stay clickable after the pointer moved over the tree, and scrolling behind the open palette no longer smears it.
