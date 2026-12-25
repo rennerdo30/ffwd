@@ -382,7 +382,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             R::Revert(_) => Glyph::Revert,
             R::Reset(..) => Glyph::Reset,
             R::Abort(_) => Glyph::Close,
-            R::StashSave(..) | R::StashFiles(..) => Glyph::Stash,
+            R::StashSave(..) | R::StashFiles(..) | R::Aside(..) | R::PutBack(_) => Glyph::Stash,
             R::StashApply(..) => Glyph::Pull,
             R::RemoteAdd(..) => Glyph::Plus,
             R::RemoteSetUrl(..) => Glyph::Link,

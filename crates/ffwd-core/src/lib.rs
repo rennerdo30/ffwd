@@ -5,6 +5,7 @@
 //! the user's own Git, hooks and config). The backend decision between the
 //! CLI, gitoxide and libgit2 is open (docs/SPEC.md §4) and will be measured.
 
+pub mod autostash;
 pub mod changes;
 pub mod clone;
 pub mod conflict;

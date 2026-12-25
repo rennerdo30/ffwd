@@ -1680,14 +1680,54 @@ impl Ui {
             self.r.side_multi.clear();
             self.damage.rects.push(self.lay.side);
         }
-        if let RefOp::Sync(o) = op {
+        let sync = match &op {
+            RefOp::Sync(o) => Some((*o, None)),
+            RefOp::Aside(inner, a) => match **inner {
+                RefOp::Sync(o) => Some((o, Some(*a))),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((o, aside)) = sync {
             self.close_dialog();
-            return self.start_op(o);
+            return self.start_op_with(o, aside);
         }
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(t.id);
         self.set_notice(format!("{}…", op.verb()));
         crate::work::refop(g, op, &sink);
+    }
+
+    /// Git refused `op`, since it would overwrite uncommitted changes: say
+    /// which, and offer to do it with them stashed (FF-38).
+    pub(super) fn ask_aside(&mut self, op: RefOp, way: ffwd_core::autostash::InTheWay) {
+        use ffwd_core::autostash::{Aside, named};
+        self.set_notice(way.to_string());
+        let Some(doing) = op.doing() else { return };
+        let what = match (&way.files[..], &way.untracked[..]) {
+            ([], []) => format!("{doing} needs a working tree without changes, and you have uncommitted ones."),
+            (f, []) => format!("{doing} would overwrite your changes to {}.", named(f)),
+            ([], new) => format!("{doing} would overwrite files that are new here: {}.", named(new)),
+            (f, new) => {
+                format!(
+                    "{doing} would overwrite your changes to {}, and files that are new here: {}.",
+                    named(f),
+                    named(new)
+                )
+            }
+        };
+        let untracked = !way.untracked.is_empty();
+        let with = |back| RefOp::Aside(Box::new(op.clone()), Aside { untracked, back });
+        self.open_dialog(DialogKind::Ask(Ask {
+            title: "Your changes are in the way".into(),
+            text: format!(
+                "{what} Nothing has changed yet.\n\nffwd can stash your changes first and put them back afterwards. If they no longer fit, Git marks the conflicts and the stash is kept."
+            ),
+            choices: vec![
+                ("Stash and re-apply".into(), with(true), false),
+                ("Stash only".into(), with(false), false),
+            ],
+        }));
     }
 
     /// Starts looking up what a forced push would replace (FF-71). `asked`:
@@ -1781,7 +1821,9 @@ impl Ui {
                     }
                     _ => self.close_dialog(),
                 }
-                self.set_notice(format!("Failed: {msg}"));
+                let waits = conflict && self.r.changes.stash_waits.is_some();
+                let more = if waits { ". Your changes from before it wait in the stash" } else { "" };
+                self.set_notice(format!("Failed: {msg}{more}"));
                 if conflict {
                     // The working tree changed: show it.
                     self.reload_current();
@@ -2216,17 +2258,12 @@ impl Ui {
             hits.push((b, DHit::Choice(i)));
             bx = b.x - self.px(8.0);
         }
-        let hint = "Enter runs the highlighted button · Esc cancels";
-        self.te.draw(
-            cv,
-            ui,
-            self.pf(11.0),
-            x0,
-            (by as f32 + self.pf(21.0)).round(),
-            hint,
-            TEXT_4(),
-            (bx - x0 as i32) as f32 - self.pf(8.0),
-        );
+        // The longest hint that fits beside the buttons, never a cut one.
+        let room = (bx - x0 as i32) as f32 - self.pf(8.0);
+        let hints = ["Enter runs the highlighted button · Esc cancels", "Enter confirms · Esc cancels", "Esc cancels"];
+        if let Some(hint) = hints.into_iter().find(|h| self.te.measure(ui, self.pf(11.0), h) <= room) {
+            self.te.draw(cv, ui, self.pf(11.0), x0, (by as f32 + self.pf(21.0)).round(), hint, TEXT_4(), room);
+        }
         cv.set_clip(old);
         d.hits = hits;
         self.dialog = Some(d);

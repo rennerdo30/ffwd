@@ -4,6 +4,7 @@
 //! returns one plain sentence. Operations that drop commits from a branch
 //! keep a way back and name it (AGENTS.md rule 8).
 
+use crate::autostash::{InTheWay, in_the_way};
 use crate::git::{Git, GitError};
 
 /// How a failed operation should be shown.
@@ -15,16 +16,20 @@ pub enum OpError {
     NotMerged { branch: String, tip: String },
     /// Stopped with conflicts; the repository is mid-operation.
     Conflicts { files: usize, abort: &'static str },
+    /// Git refused, since it would overwrite uncommitted changes. Nothing
+    /// happened.
+    InTheWay(InTheWay),
 }
 
 impl std::fmt::Display for OpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             OpError::Failed(m) => write!(f, "{m}"),
+            OpError::InTheWay(w) => write!(f, "{w}"),
             OpError::NotMerged { branch, .. } => write!(f, "{branch} has commits that are on no other branch"),
             OpError::Conflicts { files, abort } => write!(
                 f,
-                "stopped with conflicts in {files} file{}: resolve them and continue, or run {abort}",
+                "stopped with conflicts in {files} file{}: resolve them in Local Changes and continue, or abort there ({abort})",
                 if *files == 1 { "" } else { "s" }
             ),
         }
@@ -34,6 +39,11 @@ impl std::fmt::Display for OpError {
 type R = Result<String, OpError>;
 
 pub(crate) fn why(e: GitError) -> OpError {
+    if let GitError::Failed { stderr, .. } = &e
+        && let Some(w) = in_the_way(stderr)
+    {
+        return OpError::InTheWay(w);
+    }
     OpError::Failed(match e {
         GitError::Failed { stderr, .. } if !stderr.trim().is_empty() => {
             let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();

@@ -247,6 +247,12 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 - **Save:** `Ctrl+Shift+S` (or the palette's "Stash changes") opens a dialog with an optional message. Untracked files are included by default; `Tab` toggles that.
 - **Only some files:** **Stash this file…** or **Stash n files…** in the menu of a file in Local Changes. The stash holds exactly these files, staged and unstaged changes and new files alike; Git's own `git stash push -- <file>` would also put everything else that is staged into it. All other files stay as they are, staged or not. Not offered while there are conflicts, since Git cannot stash then.
+- **Stash and re-apply:** when Git refuses a checkout, pull, merge, rebase, cherry-pick or revert because it would overwrite uncommitted changes, ffwd names the files and asks. Nothing has changed at that point.
+  - **Stash and re-apply** stashes all changes, does it, and puts them back; what was staged stays staged. New files are only stashed when one of them is in the way.
+  - **Stash only** leaves them in the stash.
+  - **They no longer fit:** Git marks the conflicts and the stash is kept. A new file that the other side has as well is not overwritten; your own version stays in the stash.
+  - **It does not work out:** when the operation fails for another reason, the changes go back to where they were. When it stops with conflicts, they wait in the stash, and once it is finished or aborted the status bar offers **Put them back**.
+  - A squash merge is not offered this: it leaves staged changes of its own.
 - **Sidebar menu** (right click or `Ctrl+.` on a stash):
   - **Apply** keeps the stash; **Pop** applies it, then drops it.
   - **Rename…** changes its message (the stash moves to the top).

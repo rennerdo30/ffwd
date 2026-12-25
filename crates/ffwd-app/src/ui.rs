@@ -556,6 +556,8 @@ pub enum NoticeAct {
     /// Take the last merge, rebase or reset back (FF-72), or redo it.
     UndoHistory,
     RedoHistory,
+    /// Put changes back that wait in the stash (FF-38).
+    PutBack,
 }
 
 impl NoticeAct {
@@ -565,6 +567,7 @@ impl NoticeAct {
             NoticeAct::Discard => ("Discard", Glyph::Trash),
             NoticeAct::Undo | NoticeAct::UndoHistory => ("Undo", Glyph::Undo),
             NoticeAct::RedoHistory => ("Redo", Glyph::Undo),
+            NoticeAct::PutBack => ("Put them back", Glyph::Stash),
         }
     }
 }
@@ -1366,6 +1369,11 @@ impl Ui {
     // ------------------------------------------------------ top bar actions
 
     pub(super) fn start_op(&mut self, op: Op) {
+        self.start_op_with(op, None);
+    }
+
+    /// `aside`: with the uncommitted changes stashed meanwhile.
+    pub(super) fn start_op_with(&mut self, op: Op, aside: Option<ffwd_core::autostash::Aside>) {
         // Fetch while the automatic one runs: it becomes the user's (its
         // result shows), nothing restarts.
         if op == Op::Fetch && self.r.op == Some(Op::AutoFetch) {
@@ -1394,7 +1402,7 @@ impl Ui {
             self.set_notice(format!("{}… (click {} again to cancel)", op.verb(), op.button().name()));
         }
         self.damage.rects.push(self.lay.top);
-        crate::work::run_op(git, op, cancel, &(self.sinks)(id));
+        crate::work::run_op(git, op, aside, cancel, &(self.sinks)(id));
     }
 
     /// Ends the running fetch, pull or push (git and its helpers).
@@ -1802,13 +1810,20 @@ impl Ui {
                         ],
                     }));
                 }
+                let pull = out.op.button() == Op::Pull;
+                let way = ffwd_core::autostash::in_the_way(&out.output).filter(|_| pull && !out.ok);
+                // A pull that stopped halfway changed the working tree too.
+                let moved = out.ok || (pull && way.is_none());
+                if let Some(w) = way {
+                    self.ask_aside(crate::work::RefOp::Sync(out.op), w);
+                }
                 // A rewritten branch, or somebody else's commits: find out
                 // which, and offer what fits (FF-71).
                 if out.op == Op::Push && !out.ok && ffwd_core::force::rejected(&out.output) {
                     self.ask_force_push(false);
                 }
                 // Refs, status and history changed: load them again.
-                if out.ok {
+                if moved {
                     self.reload_current();
                 }
             }
@@ -1834,15 +1849,25 @@ impl Ui {
             Msg::Discarded(b) => self.r.changes.undo.push(b),
             Msg::RefOp(r, back) => self.on_refop(r, back),
             Msg::ForcePlan { asked, result } => self.on_force_plan(asked, result),
+            Msg::InTheWay(op, w) => self.ask_aside(*op, w),
+            Msg::StashWaits(id) => self.r.changes.stash_waits = Some(id),
             Msg::SearchBatch { seq, ids, done } => self.on_search_batch(seq, ids, done),
             Msg::InProgress(k) => {
-                if self.r.changes.in_progress != k {
+                let was = self.r.changes.in_progress;
+                if was != k {
                     self.r.changes.in_progress = k;
                     // The sidebar's status line comes or goes with it, and
                     // everything below that line moves.
                     self.damage.rects.push(self.lay.side);
                     if self.r.changes_view {
                         self.damage.full = true;
+                    }
+                    if let (Some(was), None, Some(id)) = (was, k, self.r.changes.stash_waits.clone()) {
+                        // Offered once: the stash stays in the sidebar.
+                        self.r.changes.stash_waits = None;
+                        self.r.changes.stash_offer = Some(id);
+                        let n = format!("The {was} is over. Your changes from before it are still in the stash");
+                        self.set_notice_with(n, NoticeAct::PutBack);
                     }
                 }
             }
@@ -2051,6 +2076,11 @@ impl Ui {
             NoticeAct::Discard => self.discard_now(),
             NoticeAct::Undo => self.undo_discard_now(),
             NoticeAct::UndoHistory | NoticeAct::RedoHistory => self.undo_history(),
+            NoticeAct::PutBack => {
+                if let Some(id) = self.r.changes.stash_offer.take() {
+                    self.run_refop(crate::work::RefOp::PutBack(id));
+                }
+            }
         }
     }
 
@@ -3905,6 +3935,7 @@ impl Ui {
                 if let Ok(s) = ffwd_core::refs::status(&g) {
                     sink(Msg::Status(s));
                 }
+                sink(Msg::InProgress(ffwd_core::refops::in_progress(&g)));
             });
         }
     }
@@ -5143,7 +5174,14 @@ impl Ui {
         if let Some((dot, msg)) = said {
             cv.fill_circle(x + self.pf(3.0), cy, self.pf(3.5), dot);
             x += self.pf(14.0);
-            x = self.te.draw(cv, ui, self.pf(12.0), x, base, &msg, TEXT_2(), self.pf(520.0));
+            // As much of the bar as there is, up to the button.
+            let button = match self.notice_act {
+                Some(a) => self.te.measure(self.f.semi, self.pf(11.5), a.label().0) + self.pf(50.0),
+                None => self.pf(14.0),
+            };
+            let room = r.right() as f32 - x - button;
+            let room = if crate::trace_on() { room.min(self.pf(520.0)) } else { room };
+            x = self.te.draw(cv, ui, self.pf(12.0), x, base, &msg, TEXT_2(), room);
         }
         self.notice_btn = Rect::default();
         if let Some(a) = self.notice_act.filter(|_| self.r.error.is_none() && self.notice.is_some()) {
@@ -5459,6 +5497,9 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
     v
 }
 
+#[cfg(test)]
+#[path = "ui_aside_tests.rs"]
+mod aside_tests;
 #[cfg(test)]
 #[path = "ui_discard_tests.rs"]
 mod discard_tests;
