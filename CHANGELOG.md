@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Faster text:** each letter is rasterised once instead of once per sub-pixel position, and drawn without a clip check per pixel. The first paint and every later one are as fast as in 0.2.0-beta.13 again.
+
 ## 0.2.0-beta.14
 
 A serious staging fix, a window that is easier to look at, and two dead ends closed: pushing a rewritten branch, and undo. **Please update from any earlier beta.**

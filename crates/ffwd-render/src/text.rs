@@ -1,6 +1,6 @@
-//! Text: fontdue rasterisation with a coverage cache per (font, size, char,
-//! sub-pixel position). Glyphs blend onto whatever is already in the canvas,
-//! so one cached bitmap serves every background colour.
+//! Text: fontdue rasterisation with a coverage cache per (font, size, char).
+//! Glyphs blend onto whatever is already in the canvas, so one cached bitmap
+//! serves every background colour.
 //!
 //! Glyphs start at thirds of a pixel. Rounding each one to a whole pixel
 //! makes the gaps between letters uneven, which is tiring to read; the
@@ -12,30 +12,36 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FontId(pub u8);
 
+/// A glyph rasterised once, with its coverage at each sub-pixel start.
 struct Glyph {
     xmin: i32,
     ymin: i32,
+    /// One column wider than the glyph: room for the shift.
     w: usize,
     h: usize,
+    /// `PHASES` bitmaps of `w` × `h`, one after the other, ready to blend.
     cov: Vec<u8>,
 }
 
 /// Horizontal starting points per pixel (fontdue rasterises three samples
 /// per pixel, so a third is exact).
-const PHASES: i32 = 3;
+const PHASES: usize = 3;
 
-/// Averages the three samples each pixel covers when the glyph starts
-/// `phase` thirds of a pixel to the right. One column wider than the glyph.
-fn shift_coverage(samples: &[u8], w: usize, h: usize, phase: usize) -> Vec<u8> {
-    let n = PHASES as usize;
-    let (row_in, row_out) = (w * n, w + 1);
-    let mut out = vec![0u8; row_out * h];
-    for y in 0..h {
-        let src = &samples[y * row_in..(y + 1) * row_in];
-        for (x, o) in out[y * row_out..(y + 1) * row_out].iter_mut().enumerate() {
-            let sum: u32 =
-                (0..n).filter_map(|k| (x * n + k).checked_sub(phase).and_then(|i| src.get(i))).map(|&v| v as u32).sum();
-            *o = (sum / PHASES as u32) as u8;
+/// The glyph's bitmaps when it starts 0, 1 and 2 thirds of a pixel to the
+/// right: each pixel averages the three samples it covers, then `lut`.
+fn phases(samples: &[u8], w: usize, h: usize, lut: &[u8; 256]) -> Vec<u8> {
+    let out_w = w + 1;
+    let mut out = Vec::with_capacity(out_w * h * PHASES);
+    // A row of samples with room on both sides, so no index runs out.
+    let mut row = vec![0u8; PHASES - 1 + (out_w + 1) * PHASES];
+    for phase in 0..PHASES {
+        for y in 0..h {
+            row[PHASES - 1..][..w * PHASES].copy_from_slice(&samples[y * w * PHASES..][..w * PHASES]);
+            let start = PHASES - 1 - phase;
+            out.extend(row[start..].as_chunks::<PHASES>().0.iter().take(out_w).map(|s| {
+                let sum: u32 = s.iter().map(|&v| v as u32).sum();
+                lut[(sum / PHASES as u32) as usize]
+            }));
         }
     }
     out
@@ -43,7 +49,7 @@ fn shift_coverage(samples: &[u8], w: usize, h: usize, phase: usize) -> Vec<u8> {
 
 pub struct TextEngine {
     fonts: Vec<fontdue::Font>,
-    cache: HashMap<(u8, u32, char, u8), Glyph>,
+    cache: HashMap<(u8, u32, char), Glyph>,
     /// Advance widths, apart from the bitmaps: measuring rasterises nothing.
     advances: HashMap<(u8, u32, char), f32>,
     /// Coverage lookup: a boost so light text on dark backgrounds keeps
@@ -120,12 +126,11 @@ impl TextEngine {
     }
 
     /// `size` is in final pixels (the boost applied).
-    fn glyph(&mut self, f: FontId, size: f32, c: char, phase: u8) -> &Glyph {
-        let key = (f.0, (size * 64.0) as u32, c, phase);
-        let fonts = &self.fonts;
-        self.cache.entry(key).or_insert_with(|| {
+    fn glyph(&mut self, f: FontId, size: f32, c: char) -> &Glyph {
+        let (fonts, lut) = (&self.fonts, &self.lut);
+        self.cache.entry((f.0, (size * 64.0) as u32, c)).or_insert_with(|| {
             let (m, samples) = fonts[f.0 as usize].rasterize_subpixel(c, size);
-            let cov = shift_coverage(&samples, m.width, m.height, phase as usize);
+            let cov = phases(&samples, m.width, m.height, lut);
             Glyph { xmin: m.xmin, ymin: m.ymin, w: m.width + 1, h: m.height, cov }
         })
     }
@@ -213,24 +218,18 @@ impl TextEngine {
             let advance = self.advance(f, size, c);
             let at = (pen * PHASES as f32).round() as i32;
             pen += advance;
-            let lut = self.lut;
-            let g = self.glyph(f, px, c, at.rem_euclid(PHASES) as u8);
-            let gx = at.div_euclid(PHASES) + g.xmin;
+            let g = self.glyph(f, px, c);
+            let gx = at.div_euclid(PHASES as i32) + g.xmin;
             let gy = y as i32 - g.h as i32 - g.ymin;
             // Glyphs outside the clip draw nothing but still move the pen:
             // the end returned must not depend on what is being repainted.
-            if Rect::new(gx, gy, g.w as i32, g.h as i32).intersect(clip).is_empty() {
+            let r = Rect::new(gx, gy, g.w as i32, g.h as i32);
+            if r.intersect(clip).is_empty() {
                 continue;
             }
-            for row in 0..g.h {
-                let py = gy + row as i32;
-                for col in 0..g.w {
-                    let a = g.cov[row * g.w + col];
-                    if a != 0 {
-                        cv.put(gx + col as i32, py, color, lut[a as usize] as u32);
-                    }
-                }
-            }
+            let size = g.w * g.h;
+            let phase = at.rem_euclid(PHASES as i32) as usize;
+            cv.blend_mask(r, &g.cov[phase * size..][..size], color);
         }
         pen
     }
