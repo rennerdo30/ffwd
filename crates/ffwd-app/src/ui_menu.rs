@@ -98,6 +98,9 @@ pub enum MenuAct {
     DiscardHunk(usize),
     /// The lines picked in the diff.
     DiscardLines,
+    /// Pick exactly these files of the list, or all of them.
+    PickFiles(Vec<String>),
+    PickAllFiles,
     Ignore,
     ShowFile(PathBuf),
     DiffTool(String, ffwd_core::tools::DiffOf),
@@ -134,6 +137,13 @@ pub enum NameAct {
     },
     /// Stash the working changes; the toggle includes untracked files.
     StashSave,
+    /// Stash only these files.
+    StashFiles {
+        title: String,
+        text: String,
+        paths: Vec<String>,
+        untracked: bool,
+    },
     StashRename {
         name: String,
         old: String,
@@ -250,15 +260,15 @@ fn force_ask(p: Box<ffwd_core::force::Plan>) -> Ask {
     Ask { title, text, choices }
 }
 
-fn item(label: impl Into<String>, act: MenuAct) -> MenuItem {
+pub(super) fn item(label: impl Into<String>, act: MenuAct) -> MenuItem {
     MenuItem { label: label.into(), act: Some(act), danger: false }
 }
 
-fn danger(label: impl Into<String>, act: MenuAct) -> MenuItem {
+pub(super) fn danger(label: impl Into<String>, act: MenuAct) -> MenuItem {
     MenuItem { label: label.into(), act: Some(act), danger: true }
 }
 
-fn sep() -> MenuItem {
+pub(super) fn sep() -> MenuItem {
     MenuItem { label: String::new(), act: None, danger: false }
 }
 
@@ -875,6 +885,8 @@ impl Ui {
             Some(MenuAct::Compare(a, b)) => self.start_compare(a, b),
             Some(MenuAct::StageToggle(_)) => self.toggle_selected_change(),
             Some(MenuAct::Discard) => self.discard_selected(),
+            Some(MenuAct::PickFiles(v)) => self.pick_files(v),
+            Some(MenuAct::PickAllFiles) => self.pick_all_changes(),
             Some(MenuAct::ToggleHunk(h)) => self.toggle_hunk(h),
             Some(MenuAct::DiscardHunk(h)) => self.discard_hunk(h),
             Some(MenuAct::DiscardLines) => self.discard_picked(),
@@ -1022,8 +1034,10 @@ impl Ui {
         let inner = self.dialog_rect().w as f32 - 2.0 * self.pf(DIALOG_PAD);
         let (ui, size) = (self.f.ui, self.pf(12.5));
         let Some(d) = &mut self.dialog else { return };
-        if let DialogKind::Ask(a) = &d.kind {
-            d.rows = super::wrap_text(&mut self.te, ui, size, &a.text, inner).len();
+        if let DialogKind::Ask(Ask { text, .. }) | DialogKind::Name { act: NameAct::StashFiles { text, .. }, .. } =
+            &d.kind
+        {
+            d.rows = super::wrap_text(&mut self.te, ui, size, text, inner).len();
         }
     }
 
@@ -1048,6 +1062,11 @@ impl Ui {
                     | NameAct::ApplyPatchFile,
                 ..
             }) => self.px(250.0),
+            // As much text as its file names take.
+            Some(DialogKind::Name { act: NameAct::StashFiles { .. }, .. }) => {
+                let rows = self.dialog.as_ref().map_or(0, |d| d.rows) as f32;
+                self.px(188.0 + rows * 18.0)
+            }
             Some(DialogKind::Name { .. }) => self.px(210.0),
             // Title, text, room for an error, buttons.
             _ => {
@@ -1157,7 +1176,7 @@ impl Ui {
                 let n = field.text().trim().to_string();
                 let ref_name =
                     matches!(act, NameAct::CreateBranch { .. } | NameAct::CreateTag { .. } | NameAct::Rename { .. });
-                if n.is_empty() && !matches!(act, NameAct::StashSave) {
+                if n.is_empty() && !matches!(act, NameAct::StashSave | NameAct::StashFiles { .. }) {
                     d.error = Some("Type a name first.".into());
                     None
                 } else if let Some(e) = ref_name.then(|| ffwd_core::refs::check_ref_name(&n).err()).flatten() {
@@ -1177,6 +1196,7 @@ impl Ui {
                             n,
                             ffwd_core::stash::SaveOptions { untracked: *checkout, keep_index: false },
                         ),
+                        NameAct::StashFiles { paths, untracked, .. } => RefOp::StashFiles(n, paths.clone(), *untracked),
                         NameAct::StashRename { name, .. } => RefOp::StashRename(name.clone(), n),
                         NameAct::AddRemoteUrl => unreachable!("handled above"),
                         NameAct::AddRemoteName { url } => RefOp::RemoteAdd(n, url.clone()),
@@ -1491,6 +1511,16 @@ impl Ui {
         if self.r.changes_view {
             let i = self.change_hit_at(x, y)?;
             let Some((_, changes_view::CHit::Row(side, k))) = self.r.changes.hits.get(i).cloned() else { return None };
+            let row = self.side_rows(side, k, 1).pop()?;
+            if self.picked_on(side) > 0 && self.r.changes.multi.contains(&*row.path) {
+                self.show_change(side, k);
+                return Some(self.picked_menu());
+            }
+            let before: Vec<String> = if self.r.changes.side == side {
+                self.acting_files().iter().map(|e| e.path.to_string()).collect()
+            } else {
+                Vec::new()
+            };
             self.select_change(side, k);
             let e = self.selected_entry()?;
             let deleted = e.unstaged == b'D' || (side == ffwd_core::changes::Side::Staged && e.staged == b'D');
@@ -1505,6 +1535,9 @@ impl Ui {
                         MenuAct::Discard,
                     ));
                 }
+                if let Some(a) = self.stash_files_act() {
+                    v.push(item("Stash this file…", a));
+                }
                 if e.untracked() {
                     v.push(item("Add to .gitignore", MenuAct::Ignore));
                 }
@@ -1518,6 +1551,11 @@ impl Ui {
             }
             v.push(item("Copy path", MenuAct::Copy(e.path.to_string())));
             v.push(item("Copy full path", MenuAct::Copy(full.to_string_lossy().into_owned())));
+            let picks = self.pick_menu(before);
+            if !picks.is_empty() {
+                v.push(sep());
+                v.extend(picks);
+            }
             return Some(v);
         }
         if self.r.files_view {
@@ -1992,6 +2030,7 @@ impl Ui {
                     "Staged and unstaged changes are saved as a stash and the working tree is reset to HEAD."
                         .to_string(),
                 ),
+                NameAct::StashFiles { title, text, .. } => (title.clone(), text.clone()),
                 NameAct::StashRename { name, .. } => (format!("Rename {name}"), String::new()),
                 NameAct::AddRemoteUrl => (
                     "Add a remote".to_string(),
@@ -2054,7 +2093,7 @@ impl Ui {
             if field.text().is_empty() {
                 let ph = match act {
                     NameAct::CreateTag { .. } => "v1.2.0",
-                    NameAct::StashSave => "Message (optional)",
+                    NameAct::StashSave | NameAct::StashFiles { .. } => "Message (optional)",
                     NameAct::StashRename { .. } => "Stash message",
                     NameAct::AddRemoteUrl | NameAct::RemoteUrl { .. } => "https://github.com/owner/repo.git",
                     NameAct::AddRemoteName { .. } | NameAct::RenameRemote { .. } => "origin",
@@ -2114,7 +2153,7 @@ impl Ui {
                     NameAct::CreateBranch { .. } => "Create branch".into(),
                     NameAct::CreateTag { .. } => "Create tag".into(),
                     NameAct::Rename { .. } | NameAct::StashRename { .. } => "Rename".into(),
-                    NameAct::StashSave => "Stash".into(),
+                    NameAct::StashSave | NameAct::StashFiles { .. } => "Stash".into(),
                     NameAct::AddRemoteUrl => "Next".into(),
                     NameAct::AddRemoteName { .. } => "Add and fetch".into(),
                     NameAct::RemoteUrl { .. } => "Save URL".into(),

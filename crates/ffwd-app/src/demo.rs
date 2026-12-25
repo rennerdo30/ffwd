@@ -25,6 +25,7 @@ pub const SCREENS: &[&str] = &[
     "history",
     "changes",
     "changes-picked",
+    "changes-several",
     "diff-split",
     "conflict",
     "files",
@@ -305,6 +306,9 @@ fn populate_changes(ui: &mut Ui, with_conflict: bool) {
         );
     }
     ui.r.changes_view = true;
+    // What an earlier screen picked, in the list or the diff, is not picked here.
+    ui.clear_picks();
+    ui.r.changes.picked.clear();
     ui.on_tab_msg(1, Msg::Changes(Ok(WorkStatus { entries, truncated: false })));
     ui.r.changes.diff = Some(Box::new(sample_diff("crates/ffwd-app/src/theme.rs")));
     if with_conflict {
@@ -488,6 +492,12 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         "changes-picked" => {
             populate_changes(ui, false);
             ui.demo_pick_lines(&[4, 6]);
+            Ok(false)
+        }
+        // Two of three files picked, about to be stashed.
+        "changes-several" => {
+            populate_changes(ui, false);
+            ui.demo_pick_files(&["crates/ffwd-app/src/theme.rs", "docs/tokens.example.toml"]);
             Ok(false)
         }
         "conflict" => {

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
+- **Stash only some files:** **Stash this file…** or **Stash n files…** in the right-click menu. The stash holds exactly these files, and everything else stays, also what is staged.
+- **Fix, file names with `[ ]`, `*` or `?`:** staging, unstaging or discarding `[id].tsx` also hit files such as `i.tsx` and `d.tsx`, and those had no backup for undo.
+- **Fix, staging many files on Windows:** with a few hundred long paths, **Stage all** failed with "The filename or extension is too long".
+- **Fix, unstaging a renamed file** left the deletion of the old name staged.
+- **Discarding and restoring many files** takes a few Git processes in all instead of several for each file.
 - **Discard a hunk or single lines** in Local Changes: the bin in a hunk's header, **Discard…** beside **Stage N lines**, `Delete` in the diff, or a right click. It asks first and says what goes and what comes back; `Ctrl+Z` undoes it.
 - **Fix, undo of a discard:** it brings back the exact bytes (with `core.autocrlf` it changed Windows line endings, and a Git LFS file would have come back as its pointer), it never overwrites work done since, and it also undoes the discard of a deleted file.
 - **Fix, staging a part of a file that changed meanwhile:** ffwd staged whatever stood at that place by then. It now stages only what was shown, or nothing.

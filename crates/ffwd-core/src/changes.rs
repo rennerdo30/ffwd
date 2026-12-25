@@ -3,7 +3,7 @@
 //! user's hooks, signing and config apply exactly as on the command line.
 
 use crate::diff::{FileDiff, LineKind, parse_patch};
-use crate::git::{Git, GitError};
+use crate::git::{Git, GitError, by_command_line};
 
 /// One changed path. `staged` and `unstaged` are Git's X and Y status
 /// letters (`.` means unchanged on that side, `?` untracked).
@@ -245,7 +245,7 @@ fn has_head(git: &Git) -> bool {
 
 /// Stages whole files (also deletions and untracked files).
 pub fn stage(git: &Git, paths: &[&str]) -> Result<(), String> {
-    for chunk in paths.chunks(500) {
+    for chunk in by_command_line(paths) {
         let mut args = vec!["add", "-A", "--"];
         args.extend_from_slice(chunk);
         git.run_with(&args, None, &[], 1 << 20).map_err(why)?;
@@ -256,7 +256,7 @@ pub fn stage(git: &Git, paths: &[&str]) -> Result<(), String> {
 /// Unstages whole files; the working tree keeps them.
 pub fn unstage(git: &Git, paths: &[&str]) -> Result<(), String> {
     let head = has_head(git);
-    for chunk in paths.chunks(500) {
+    for chunk in by_command_line(paths) {
         let mut args = if head { vec!["restore", "--staged", "--"] } else { vec!["rm", "--cached", "-r", "-q", "--"] };
         args.extend_from_slice(chunk);
         git.run_with(&args, None, &[], 1 << 20).map_err(why)?;
@@ -460,35 +460,57 @@ pub struct Saved {
     pub after: Option<String>,
 }
 
-/// The blob id of a file's exact bytes, stored when `keep`. No filters:
-/// line endings and LFS files must come back as they are on disk.
-fn blob(git: &Git, path: &str, keep: bool) -> Result<Option<String>, String> {
-    let full = git.root.join(path);
-    if full.is_symlink() {
-        return Err(format!("{path} is a symbolic link, which ffwd cannot back up"));
-    }
-    if !full.is_file() {
-        return Ok(None);
+/// The blob ids of the files' exact bytes (`None`: no file), stored when
+/// `keep`. No filters: line endings and LFS files must come back as they
+/// are on disk.
+fn blobs(git: &Git, paths: &[&str], keep: bool) -> Result<Vec<Option<String>>, String> {
+    let mut out = vec![None; paths.len()];
+    let mut there = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let full = git.root.join(path);
+        if full.is_symlink() {
+            return Err(format!("{path} is a symbolic link, which ffwd cannot back up"));
+        }
+        if full.is_file() {
+            there.push(i);
+        }
     }
     let mut args = vec!["hash-object", "--no-filters"];
     if keep {
         args.push("-w");
     }
-    args.extend(["--", path]);
-    let id = git.run_with(&args, None, &[], 4096).map_err(why)?;
-    Ok(Some(String::from_utf8_lossy(&id).trim().to_string()))
+    // One process for all of them; names Git misreads in a list go alone.
+    let (odd, plain): (Vec<usize>, Vec<usize>) =
+        there.into_iter().partition(|&i| paths[i].starts_with('"') || paths[i].contains(['\n', '\r']));
+    if !plain.is_empty() {
+        let list: String = plain.iter().flat_map(|&i| [paths[i], "\n"]).collect();
+        let all = [&args[..], &["--stdin-paths"]].concat();
+        let ids = git.run_with(&all, Some(list.as_bytes()), &[], (plain.len() + 1) * 128).map_err(why)?;
+        let ids = String::from_utf8_lossy(&ids);
+        if ids.lines().count() != plain.len() {
+            return Err("Git did not read every file, so nothing was changed".into());
+        }
+        for (&i, id) in plain.iter().zip(ids.lines()) {
+            out[i] = Some(id.trim().to_string());
+        }
+    }
+    for i in odd {
+        let id = git.run_with(&[&args[..], &["--", paths[i]]].concat(), None, &[], 4096).map_err(why)?;
+        out[i] = Some(String::from_utf8_lossy(&id).trim().to_string());
+    }
+    Ok(out)
 }
 
 /// Backs `paths` up, runs `f`, and notes what it left.
 fn with_backup(git: &Git, paths: &[&str], f: impl FnOnce() -> Result<(), String>) -> Result<Backup, String> {
-    let mut files = Vec::with_capacity(paths.len());
-    for path in paths {
-        files.push(Saved { path: path.to_string(), before: blob(git, path, true)?, after: None });
-    }
+    let before = blobs(git, paths, true)?;
     f()?;
-    for s in &mut files {
-        s.after = blob(git, &s.path, false)?;
-    }
+    let after = blobs(git, paths, false)?;
+    let mut files: Vec<Saved> = paths
+        .iter()
+        .zip(before.into_iter().zip(after))
+        .map(|(p, (before, after))| Saved { path: p.to_string(), before, after })
+        .collect();
     // Submodules and other folders: nothing here to put back.
     files.retain(|s| s.before != s.after);
     Ok(Backup { files })
@@ -500,7 +522,7 @@ pub fn discard(git: &Git, entries: &[Entry]) -> Result<Backup, String> {
     let paths: Vec<&str> = entries.iter().map(|e| &*e.path).collect();
     with_backup(git, &paths, || {
         let tracked: Vec<&str> = entries.iter().filter(|e| !e.untracked() && !e.conflicted).map(|e| &*e.path).collect();
-        for chunk in tracked.chunks(500) {
+        for chunk in by_command_line(&tracked) {
             let mut args = vec!["restore", "--worktree", "--"];
             args.extend_from_slice(chunk);
             git.run_with(&args, None, &[], 1 << 20).map_err(why)?;
@@ -565,27 +587,70 @@ fn plain_header(header: &[u8], new_file: bool) -> Vec<u8> {
 /// Puts back what a discard removed: all of it, or, when a file is not as
 /// the discard left it, nothing. Newer work is never overwritten.
 pub fn restore_backup(git: &Git, b: &Backup) -> Result<(), String> {
-    let mut data = Vec::with_capacity(b.files.len());
-    for s in &b.files {
-        if blob(git, &s.path, false)? != s.after {
-            return Err(format!("{} has changed since, so nothing was restored", s.path));
-        }
-        data.push(match &s.before {
-            Some(id) => Some(git.run_with(&["cat-file", "blob", id], None, &[], 512 << 20).map_err(why)?),
-            None => None,
-        });
+    let paths: Vec<&str> = b.files.iter().map(|s| s.path.as_str()).collect();
+    let now = blobs(git, &paths, false)?;
+    if let Some((s, _)) = b.files.iter().zip(now).find(|(s, now)| s.after != *now) {
+        return Err(format!("{} has changed since, so nothing was restored", s.path));
     }
-    for (s, data) in b.files.iter().zip(data) {
-        let full = git.root.join(&s.path);
-        let done = match data {
-            Some(bytes) => {
-                full.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&full, bytes))
-            }
-            None => std::fs::remove_file(&full),
-        };
-        done.map_err(|e| format!("{}: {e}", s.path))?;
+    let back: Vec<(&str, &str)> = b.files.iter().filter_map(|s| Some((&*s.path, s.before.as_deref()?))).collect();
+    write_blobs(git, &back)?;
+    for s in b.files.iter().filter(|s| s.before.is_none()) {
+        std::fs::remove_file(git.root.join(&s.path)).map_err(|e| format!("{}: {e}", s.path))?;
     }
     Ok(())
+}
+
+/// Writes stored blobs to their files (path, id): one process for all, and
+/// no file is held in memory as a whole.
+fn write_blobs(git: &Git, files: &[(&str, &str)]) -> Result<(), String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    if files.is_empty() {
+        return Ok(());
+    }
+    let ids: String = files.iter().flat_map(|f| [f.1, "\n"]).collect();
+    // All of them must still be there before the first file is touched.
+    let known = git.run_with(&["cat-file", "--batch-check"], Some(ids.as_bytes()), &[], (files.len() + 1) * 256);
+    let known = String::from_utf8_lossy(&known.map_err(why)?).into_owned();
+    if let Some(i) = (0..files.len()).find(|&i| !known.lines().nth(i).is_some_and(|l| l.contains(" blob "))) {
+        return Err(format!("the kept copy of {} is gone, so nothing was restored", files[i].0));
+    }
+    let mut child = git
+        .command(&["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not start git: {e}"))?;
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("could not talk to git".into());
+    };
+    let writer = std::thread::spawn(move || stdin.write_all(ids.as_bytes()));
+    let mut out = BufReader::with_capacity(64 * 1024, stdout);
+    // `<id> blob <size>`, the bytes, a line end; in the order asked.
+    let mut one = |path: &str| -> std::io::Result<()> {
+        let mut head = String::new();
+        out.read_line(&mut head)?;
+        let size: u64 = head.trim_end().rsplit(' ').next().and_then(|n| n.parse().ok()).ok_or_else(cut)?;
+        let full = git.root.join(path);
+        if let Some(dir) = full.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut file = std::fs::File::create(&full)?;
+        if std::io::copy(&mut (&mut out).take(size), &mut file)? != size {
+            return Err(cut());
+        }
+        out.read_exact(&mut [0])
+    };
+    let done = files.iter().try_for_each(|(path, _)| one(path).map_err(|e| format!("{path}: {e}")));
+    drop(out);
+    let _ = writer.join();
+    let _ = child.wait();
+    done
+}
+
+fn cut() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "Git did not return the kept copy")
 }
 
 /// Adds `pattern` to the repository's `.gitignore` (once).
@@ -1026,6 +1091,53 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, Some(&[x]))).unwrap();
         assert_eq!(read(&g, "f.txt"), "a\r\nb\r\nc\r\nstaged\r\ny\r\n");
         assert_eq!(g.output(&["show", ":f.txt"]).unwrap(), index);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// File names are names, not patterns: `[ab].txt` is not `a.txt`.
+    #[test]
+    fn names_with_brackets_touch_only_their_file() {
+        let (dir, g) = repo("brackets");
+        for f in ["[ab].txt", "a.txt"] {
+            std::fs::write(dir.join(f), "old\n").unwrap();
+        }
+        g.output(&["add", "."]).unwrap();
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        for f in ["[ab].txt", "a.txt"] {
+            std::fs::write(dir.join(f), "mine\n").unwrap();
+        }
+        stage(&g, &["[ab].txt"]).unwrap();
+        let staged = String::from_utf8(g.output(&["diff", "--cached", "--name-only"]).unwrap()).unwrap();
+        assert_eq!(staged, "[ab].txt\n");
+        unstage(&g, &["[ab].txt"]).unwrap();
+        discard(&g, &[entry(&g, "[ab].txt")]).unwrap();
+        assert_eq!(read(&g, "[ab].txt"), "old\n");
+        assert_eq!(read(&g, "a.txt"), "mine\n", "nobody asked to discard this one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// More names than fit one command line (32,767 characters on Windows).
+    #[test]
+    fn many_files_with_long_names() {
+        let (dir, g) = repo("many-names");
+        let names: Vec<String> = (0..400).map(|i| format!("{i:0100}.txt")).collect();
+        let v: Vec<&str> = names.iter().map(String::as_str).collect();
+        for n in &v {
+            std::fs::write(dir.join(n), "old\n").unwrap();
+        }
+        stage(&g, &v).unwrap();
+        assert_eq!(load(&g).unwrap().side(Side::Staged).len(), v.len());
+        commit(&g, "first", &CommitOptions::default()).unwrap();
+        for n in &v {
+            std::fs::write(dir.join(n), "mine\n").unwrap();
+        }
+        stage(&g, &v).unwrap();
+        unstage(&g, &v).unwrap();
+        let b = discard(&g, &load(&g).unwrap().entries).unwrap();
+        assert_eq!((b.files.len(), load(&g).unwrap().entries.len()), (v.len(), 0));
+        restore_backup(&g, &b).unwrap();
+        assert_eq!(load(&g).unwrap().side(Side::Unstaged).len(), v.len());
+        assert_eq!(read(&g, v[399]), "mine\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

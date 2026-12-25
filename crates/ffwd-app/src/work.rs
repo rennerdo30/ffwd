@@ -205,6 +205,8 @@ pub enum RefOp {
     Abort(&'static str),
     /// message, options
     StashSave(String, ffwd_core::stash::SaveOptions),
+    /// Stash only these paths (message, paths, new files among them).
+    StashFiles(String, Vec<String>, bool),
     /// name, pop (drop after a clean apply)
     StashApply(String, bool),
     StashDrop(String),
@@ -297,6 +299,7 @@ impl RefOp {
             RefOp::Reset(to, _) => format!("Reset to {}", &to[..to.len().min(10)]),
             RefOp::Abort(k) => format!("Abort the {k}"),
             RefOp::StashSave(..) => "Stash".into(),
+            RefOp::StashFiles(..) => "Stash some files".into(),
             RefOp::StashApply(n, true) => format!("Pop {n}"),
             RefOp::StashApply(n, false) => format!("Apply {n}"),
             RefOp::StashDrop(n) => format!("Drop {n}"),
@@ -353,7 +356,7 @@ impl RefOp {
             RefOp::Revert(_) => "Reverting",
             RefOp::Reset(..) => "Resetting",
             RefOp::Abort(_) => "Aborting",
-            RefOp::StashSave(..) => "Stashing",
+            RefOp::StashSave(..) | RefOp::StashFiles(..) => "Stashing",
             RefOp::StashApply(..) => "Applying the stash",
             RefOp::StashDrop(_) => "Dropping the stash",
             RefOp::StashRename(..) => "Renaming the stash",
@@ -414,6 +417,7 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
                 RefOp::Reset(to, m) => r::reset(&git, to, *m),
                 RefOp::Abort(kind) => ffwd_core::conflict::abort_op(&git, kind).map_err(r::OpError::Failed),
                 RefOp::StashSave(m, o) => ffwd_core::stash::save(&git, m, *o),
+                RefOp::StashFiles(m, p, new) => ffwd_core::stash::save_files(&git, m, p, *new),
                 RefOp::StashApply(n, pop) => ffwd_core::stash::apply(&git, n, *pop),
                 RefOp::StashDrop(n) => ffwd_core::stash::drop(&git, n),
                 RefOp::StashRename(n, m) => ffwd_core::stash::rename(&git, n, m),
@@ -469,8 +473,9 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
 
 /// What a Local Changes operation does.
 pub enum ChangeOp {
-    Stage(Vec<String>),
-    Unstage(Vec<String>),
+    /// Paths, and how many files they are (a rename has two paths).
+    Stage(Vec<String>, usize),
+    Unstage(Vec<String>, usize),
     /// Stage (from the unstaged side) or unstage hunks or lines.
     Parts(Box<ffwd_core::changes::Entry>, ffwd_core::changes::Side, Vec<ffwd_core::changes::Part>),
     Discard(Vec<ffwd_core::changes::Entry>),
@@ -528,8 +533,8 @@ impl ChangeOp {
     pub fn title(&self) -> String {
         let files = |n: usize| if n == 1 { "1 file".to_string() } else { format!("{n} files") };
         match self {
-            ChangeOp::Stage(p) => format!("Stage {}", files(p.len())),
-            ChangeOp::Unstage(p) => format!("Unstage {}", files(p.len())),
+            ChangeOp::Stage(_, n) => format!("Stage {}", files(*n)),
+            ChangeOp::Unstage(_, n) => format!("Unstage {}", files(*n)),
             ChangeOp::Parts(e, side, p) => {
                 let verb = if *side == ffwd_core::changes::Side::Unstaged { "Stage" } else { "Unstage" };
                 format!("{verb} {} of {}", what_of(p), e.path)
@@ -551,8 +556,8 @@ pub fn changes_op(git: Git, op: ChangeOp, sink: &Sink) {
         use ffwd_core::changes as c;
         let t = std::time::Instant::now();
         let ((commit, result), ran) = ffwd_core::git::recording(|| match &op {
-            ChangeOp::Stage(p) => (false, c::stage(&git, &refs(p)).map(|_| format!("Staged {}", count(p.len())))),
-            ChangeOp::Unstage(p) => (false, c::unstage(&git, &refs(p)).map(|_| format!("Unstaged {}", count(p.len())))),
+            ChangeOp::Stage(p, n) => (false, c::stage(&git, &refs(p)).map(|_| format!("Staged {}", count(*n)))),
+            ChangeOp::Unstage(p, n) => (false, c::unstage(&git, &refs(p)).map(|_| format!("Unstaged {}", count(*n)))),
             ChangeOp::Parts(e, side, parts) => {
                 let verb = if *side == c::Side::Unstaged { "Staged" } else { "Unstaged" };
                 (false, c::toggle_parts(&git, e, *side, parts).map(|_| format!("{verb} {}", what_of(parts))))

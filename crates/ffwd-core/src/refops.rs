@@ -33,7 +33,7 @@ impl std::fmt::Display for OpError {
 
 type R = Result<String, OpError>;
 
-fn why(e: GitError) -> OpError {
+pub(crate) fn why(e: GitError) -> OpError {
     OpError::Failed(match e {
         GitError::Failed { stderr, .. } if !stderr.trim().is_empty() => {
             let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();

@@ -3,7 +3,7 @@
 //! the older one at once (its `git` process is killed), so typing never
 //! queues up searches.
 
-use crate::git::Git;
+use crate::git::{Git, PATTERNS};
 use crate::log::Oid;
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
@@ -61,7 +61,7 @@ impl Field {
 /// current branch. Commit lines start with a NUL byte; for content and
 /// path searches the matching file names follow.
 pub fn args(field: Field, query: &str, head_only: bool) -> Vec<String> {
-    let mut a: Vec<String> = ["-c", "core.quotePath=false", "log"].map(String::from).to_vec();
+    let mut a: Vec<String> = [PATTERNS, "-c", "core.quotePath=false", "log"].map(String::from).to_vec();
     if !head_only {
         a.extend(["--branches", "--remotes", "--tags"].map(String::from));
     }

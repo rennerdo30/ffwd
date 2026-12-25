@@ -53,9 +53,9 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 |---|---|---|
 | Staged and unstaged lists, or a combined list | **Built** (two lists) | FF-35; combined list in M1 |
 | Stage by file, line, chunk; sub-chunk in entire-file mode | **Built** | Files, hunks and picked lines, also across hunks and in new files |
-| Stage and unstage by drag and drop; Stage All | Partial | Stage all, Unstage all, double click and Space are built |
+| Stage and unstage several files at once; Stage All; drag and drop | Partial | Pick files with Ctrl+click, Shift+click, Shift+↑ ↓, Ctrl+A or the file menu, then stage, unstage, discard or stash them. Stage all, Unstage all, double click and Space are built; drag and drop is not |
 | Side-by-side view in local changes | **Built** | The diff bar's button switches (the same choice as the history's); hunk buttons, picking lines by click and the line cursor work side by side too |
-| Discard (file, hunk, lines), reset a file to a revision | Partial | Files, hunks and picked lines: each asks first, says what goes, and `Ctrl+Z` undoes it. Resetting to a revision comes later |
+| Discard (file, hunk, lines), reset a file to a revision | Partial | One or several files, hunks and picked lines: each asks first, says what goes, and `Ctrl+Z` undoes it. Resetting to a revision comes later |
 | Hide untracked (remembered), show ignored files | **Built** | The Unstaged list's **…**: hide untracked files (the header counts them), show ignored files (a wholly ignored folder is one row, letter I); both remembered |
 | Add to `.gitignore` (file, folder, pattern), template picker | Partial | Adding a file (`I`) is built |
 | Commit, amend (shows the last commit's changes), commit and push, push after commit | Partial | Commit and amend (fills the last message) are built; the **Push** checkbox under the message pushes after each commit (remembered) |
@@ -111,7 +111,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Feature | ffwd | Notes |
 |---|---|---|
 | Stash, apply, pop, drop (several), rename | **Built** | Pick several stashes in the sidebar to drop them at once; each is kept as a backup |
-| Partial stash (selected files); snapshot to a stash | M1 | |
+| Partial stash (selected files); snapshot to a stash | Partial | Stash one or several files from their menu in Local Changes; everything else stays, also what is staged. Snapshots come later |
 | Stash and re-apply on pull, checkout and track | M1 | |
 | Separate sidebar section; recent stashes in a toolbar dropdown | Partial | The sidebar section is built |
 | Save a stash as a patch | M2 | |

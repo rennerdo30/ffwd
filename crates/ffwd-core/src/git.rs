@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,58 @@ pub fn set_program(path: &str) {
 /// The git binary ffwd runs.
 pub fn program() -> &'static str {
     PROGRAM.get().map_or("git", String::as_str)
+}
+
+/// Put before the subcommand by the few commands that use Git's patterns
+/// (`:(glob)…`, `:(exclude)…`) on purpose.
+pub const PATTERNS: &str = "--glob-pathspecs";
+
+/// Commands that read what follows `--` as patterns by default.
+const BY_FILE: [&str; 12] = [
+    "add",
+    "checkout",
+    "diff",
+    "diff-tree",
+    "difftool",
+    "format-patch",
+    "log",
+    "mergetool",
+    "reset",
+    "restore",
+    "rm",
+    "stash",
+];
+
+/// Do these arguments name files? Then `[id].tsx` must not mean `i.tsx`
+/// (FF-75). Only such commands say so: hooks and tools inherit the setting,
+/// and a commit hook may well run `git diff -- '*.rs'`.
+fn names_files(args: &[&str]) -> bool {
+    let options = args.iter().position(|a| *a == "--").map(|n| &args[..n]);
+    let listed = args.iter().any(|a| a.starts_with("--pathspec-from-file"));
+    let Some(options) = options.or(listed.then_some(args)) else { return false };
+    options.iter().any(|a| BY_FILE.contains(a)) && !options.contains(&PATTERNS)
+}
+
+/// Windows allows 32,767 characters for a whole command line.
+const NAMES_PER_COMMAND: usize = 24_000;
+
+/// Splits file names into parts that each fit one command line.
+pub fn by_command_line<'a, 'b>(names: &'b [&'a str]) -> Vec<&'b [&'a str]> {
+    let mut parts = Vec::new();
+    let (mut from, mut len) = (0, 0);
+    for (i, n) in names.iter().enumerate() {
+        // Quotes and the space between two names.
+        let l = n.len() + 3;
+        if len + l > NAMES_PER_COMMAND && i > from {
+            parts.push(&names[from..i]);
+            (from, len) = (i, 0);
+        }
+        len += l;
+    }
+    if from < names.len() {
+        parts.push(&names[from..]);
+    }
+    parts
 }
 
 /// A repository handle that runs `git` with a fixed working tree.
@@ -105,6 +158,9 @@ impl Git {
         cmd.args(["-c", "color.ui=false", "-c", "core.quotepath=false", "-c", "log.showSignature=false"]);
         cmd.args(args).current_dir(&self.root).stdin(Stdio::null());
         cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
+        if names_files(args) {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -156,8 +212,21 @@ impl Git {
     /// as success (`git diff --no-index` exits 1 when files differ).
     /// Returns stdout, capped at `limit` bytes.
     pub fn run_with(&self, args: &[&str], input: Option<&[u8]>, ok: &[i32], limit: usize) -> Result<Vec<u8>, GitError> {
+        self.run_env(args, &[], input, ok, limit)
+    }
+
+    /// `run_with`, with more environment variables.
+    pub fn run_env(
+        &self,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+        input: Option<&[u8]>,
+        ok: &[i32],
+        limit: usize,
+    ) -> Result<Vec<u8>, GitError> {
         let t = std::time::Instant::now();
         let mut cmd = self.command(args);
+        cmd.envs(env.iter().copied());
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if input.is_some() {
             cmd.stdin(Stdio::piped());
