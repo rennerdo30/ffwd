@@ -432,6 +432,22 @@ impl Ui {
         self.damage.rects.extend([self.lay.side, self.lay.views]);
     }
 
+    /// The history grew: repaint only the strip that shows how many
+    /// commits are loaded (rail and tabs show no figure for calm views).
+    pub(super) fn damage_commit_count(&mut self) {
+        let strip = match self.side_style() {
+            SideStyle::List => {
+                self.views().iter().position(|v| v.key == "all").and_then(|k| self.view_list_rects().get(k).copied())
+            }
+            SideStyle::Bar => {
+                let b = self.view_bar_rect();
+                Some(Rect::new(b.x, b.bottom(), b.w, self.px(20.0)))
+            }
+            SideStyle::Rail | SideStyle::Tabs => None,
+        };
+        self.damage.rects.extend(strip);
+    }
+
     /// Tests: a view's live figure.
     #[cfg(test)]
     pub(super) fn view_stat(&self, key: &str) -> Option<String> {

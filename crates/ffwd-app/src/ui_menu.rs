@@ -1636,7 +1636,9 @@ impl Ui {
     pub fn right_click(&mut self, x: i32, y: i32) {
         if self.dialog.is_some()
             || self.settings_view.is_some()
+            || self.palette.is_some()
             || (self.agent_view.is_some() && self.agents_rect().contains(x, y))
+            || (self.r.rebase.is_some() && self.rebase_area().contains(x, y))
         {
             return;
         }
@@ -1648,8 +1650,10 @@ impl Ui {
             let items = self.tab_menu(i);
             return self.open_menu(x, y, items);
         }
+        // Never a menu for something another view covers.
+        let history = self.history_shown();
         let b = self.lay.list_body;
-        if !self.r.changes_view && b.contains(x, y) {
+        if history && b.contains(x, y) {
             let row = self.r.top + ((y - b.y) / self.lay.row_h.max(1)) as usize;
             if row < self.r.commits.len() {
                 self.select(row);
@@ -1657,7 +1661,9 @@ impl Ui {
                 return self.open_menu(x, y, items);
             }
         }
-        if let Some(items) = self.file_menu_at(x, y) {
+        if (history || self.r.changes_view || self.r.files_view)
+            && let Some(items) = self.file_menu_at(x, y)
+        {
             return self.open_menu(x, y, items);
         }
         if let Some(items) = self.diff_line_menu(x, y) {

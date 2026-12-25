@@ -1618,6 +1618,11 @@ impl Ui {
                 self.rebuild_side();
                 self.damage.rects.extend([self.lay.side, self.lay.top]);
                 self.damage_visible_rows();
+                if self.r.rebase.is_some() {
+                    // Its title names the branch.
+                    let r = self.rebase_area();
+                    self.damage.rects.push(r);
+                }
                 // Pull requests come from the hosting site (FF-40).
                 if self.hosting_enabled() {
                     self.load_prs();
@@ -1667,6 +1672,12 @@ impl Ui {
                     self.damage.rects.push(self.lay.list_body);
                 }
                 self.damage.rects.extend([self.lay.status, self.lay.scrollbar, self.lay.list_head]);
+                self.damage_commit_count();
+                if self.r.reflog_view {
+                    // Which entries are "lost" depends on the commits loaded.
+                    let r = self.reflog_area();
+                    self.damage.rects.push(r);
+                }
             }
             Msg::Compared { seq, result } => match result {
                 Ok(d) if seq == self.r.seq => {
@@ -1800,6 +1811,9 @@ impl Ui {
             Msg::InProgress(k) => {
                 if self.r.changes.in_progress != k {
                     self.r.changes.in_progress = k;
+                    // The sidebar's status line comes or goes with it, and
+                    // everything below that line moves.
+                    self.damage.rects.push(self.lay.side);
                     if self.r.changes_view {
                         self.damage.full = true;
                     }
@@ -2224,7 +2238,7 @@ impl Ui {
             return self.open_menu_for_selection();
         }
         if self.settings_view.is_none() && self.agent_view.is_none() && self.palette.is_none() {
-            let history = !self.r.changes_view && !self.r.files_view && !self.r.activity_view;
+            let history = self.history_shown();
             if history && self.focus == Focus::Diff {
                 if matches!(k, Key::Ctrl('f')) {
                     return self.open_diff_find();
@@ -2233,10 +2247,10 @@ impl Ui {
                     return;
                 }
             }
-            if matches!(k, Key::Ctrl('f')) && !self.r.changes_view && !self.r.files_view && !self.r.activity_view {
+            if history && matches!(k, Key::Ctrl('f')) {
                 return self.open_search();
             }
-            if self.r.search.as_ref().is_some_and(|s| s.typing) && !self.r.changes_view && self.search_key(k) {
+            if history && self.r.search.as_ref().is_some_and(|s| s.typing) && self.search_key(k) {
                 return;
             }
         }
@@ -2322,6 +2336,13 @@ impl Ui {
         if self.r.reflog_view && self.focus != Focus::Side && self.focus != Focus::SideFilter && self.reflog_key(k) {
             return;
         }
+        // What another view does not use must not reach the history it covers.
+        if !self.history_shown()
+            && matches!(self.focus, Focus::List | Focus::Files | Focus::Diff)
+            && !matches!(k, Key::Palette | Key::Tab | Key::BackTab | Key::Esc | Key::Char('/'))
+        {
+            return;
+        }
         let page = self.visible_rows().saturating_sub(1).max(1);
         match (self.focus, k) {
             (_, Key::Palette) => self.open_palette(),
@@ -2373,6 +2394,17 @@ impl Ui {
         }
     }
 
+    /// The history and its details are on screen: no other view covers
+    /// them, so clicks and keys may act on the selected commit.
+    pub(super) fn history_shown(&self) -> bool {
+        !self.r.changes_view
+            && !self.r.files_view
+            && !self.r.activity_view
+            && !self.r.reflog_view
+            && self.r.rebase.is_none()
+            && self.agent_view.is_none()
+    }
+
     fn cycle_focus(&mut self, dir: i32) {
         let order = [Focus::Side, Focus::List, Focus::Files, Focus::Diff];
         let cur = if self.focus == Focus::SideFilter { Focus::Side } else { self.focus };
@@ -2408,7 +2440,7 @@ impl Ui {
     /// Scrolls code sideways by `px` over a diff (no wrap), up to the
     /// widest line on screen.
     pub fn wheel_h(&mut self, x: i32, y: i32, px: f32) {
-        if self.diff_wrap || px == 0.0 {
+        if self.diff_wrap || px == 0.0 || self.overlay_open() {
             return;
         }
         let (diff, top, body) = if self.r.changes_view {
@@ -2444,9 +2476,15 @@ impl Ui {
         }
     }
 
+    /// The palette, a menu or a dialog is on top: what lies behind does
+    /// not scroll (moving its pixels would smear the overlay).
+    fn overlay_open(&self) -> bool {
+        self.palette.is_some() || self.menu.is_some() || self.dialog.is_some()
+    }
+
     pub fn wheel(&mut self, x: i32, y: i32, lines: f32) {
         let n = lines.round() as i64;
-        if n == 0 {
+        if n == 0 || self.overlay_open() {
             return;
         }
         self.pointer_at = Some((x, y));
@@ -2579,7 +2617,7 @@ impl Ui {
         if self.notice_btn.contains(x, y) {
             return self.notice_click();
         }
-        if self.r.compare.is_some() {
+        if self.r.compare.is_some() && self.history_shown() {
             if self.compare_btns[0].contains(x, y)
                 && let Some((a, b)) = self.r.compare
             {
@@ -4893,7 +4931,9 @@ impl Ui {
             let h = lh * nrows as i32;
             next_y += h;
             let row = Rect::new(body.x, y, body.w, h);
-            if old_clip.intersect(row).is_empty() {
+            // Hunk rows count (and give their button) also outside the
+            // repainted part: clicks stage by that number (FF-70).
+            if line.kind != LineKind::Hunk && old_clip.intersect(row).is_empty() {
                 continue;
             }
             let lb = (y as f32 + lh as f32 / 2.0 + self.code_px(4.0)).round();
@@ -5353,6 +5393,10 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
     }
     v
 }
+
+#[cfg(test)]
+#[path = "ui_repaint_tests.rs"]
+mod repaint_tests;
 
 #[cfg(test)]
 mod tests {

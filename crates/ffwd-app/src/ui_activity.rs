@@ -47,7 +47,7 @@ pub struct Activity {
     dtop: usize,
     /// The detail lines of the selected entry: (kind, text).
     lines: Vec<(LineKind, String)>,
-    hits: Vec<(Rect, AHit)>,
+    pub(super) hits: Vec<(Rect, AHit)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

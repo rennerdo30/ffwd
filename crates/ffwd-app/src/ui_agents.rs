@@ -25,7 +25,7 @@ pub struct AgentRun {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Btn {
+pub enum Btn {
     Show,
     /// The branch's changes against its base, in the history's compare.
     Review,
@@ -47,7 +47,7 @@ enum Ask {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Hit {
+pub enum Hit {
     Field,
     /// Start the task.
     Start,
@@ -96,7 +96,7 @@ pub struct AgentView {
     back: usize,
     /// The last result or refusal, shown under the composer.
     msg: Option<(bool, String)>,
-    hits: Vec<(Rect, Hit)>,
+    pub(super) hits: Vec<(Rect, Hit)>,
     /// 0 output, 1 details.
     tab: u8,
     /// Another agent than the configured one, for the next task.
@@ -1135,6 +1135,17 @@ impl Ui {
         let list = Rect::new(rail.x, y + self.px(6.0), rail.w, rail.bottom() - y - self.px(6.0));
         let oc = cv.set_clip(cv.clip().intersect(list));
         let card_h = self.px(74.0);
+        // Never scrolled past the last card (known before painting).
+        let mut content = self.px(6.0) + card_h * runs.len() as i32;
+        let mut last = None;
+        for &i in &runs {
+            let g = group_of(&self.agents[i].rec);
+            if last != Some(g) {
+                content += self.px(if last.is_some() { 14.0 } else { 4.0 }) + self.px(22.0);
+                last = Some(g);
+            }
+        }
+        view.rail_scroll = view.rail_scroll.min((content - list.h).max(0));
         let mut cy = list.y + self.px(6.0) - view.rail_scroll;
         let mut last = None;
         let now = now_secs();
@@ -1217,8 +1228,6 @@ impl Ui {
             self.te.draw(cv, mono, self.pf(11.0), tx, cr.y as f32 + self.pf(60.0), &third, TEXT_3(), tw);
             hits.push((cr, Hit::Run(k)));
         }
-        let content_end = cy + view.rail_scroll;
-        view.rail_scroll = view.rail_scroll.min((content_end - list.bottom()).max(0));
         cv.set_clip(oc);
 
         // The right side: the selected run, or how to start.

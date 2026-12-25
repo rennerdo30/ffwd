@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fix, staging the wrong hunk:** in Local Changes, hovering the second (or a later) hunk's **Stage hunk** button and clicking it staged the first hunk instead. Buttons now always act on the hunk they belong to; the same goes for **Unstage hunk**, side by side, and the conflict resolver, where hovering one conflict's buttons made the others stop answering.
+- **Fix, hidden history:** a right click or a key in Files, Activity, Reflog or an interactive rebase no longer acts on the commit list behind it (it could open the menu of a commit you did not see, move its selection, or open a search bar nobody could see). `End` in a file goes to its end.
+- **Fix, stale parts of the window:** the commit count in the sidebar follows the history while it loads, a stopped merge or rebase shows in the sidebar at once, the diff's title follows the selected file in Local Changes, the tabs in Files stay clickable after the pointer moved over the tree, and scrolling behind the open palette no longer smears it.
+- **Dependencies:** Rust 1.101.0 and every library at its latest stable version that has been out for at least three days.
+
 ## 0.2.0-beta.13
 
 Restored comfortable typography and chrome sizing on high-DPI displays, added a user UI scale setting, and persisted window size and maximized state across restarts.

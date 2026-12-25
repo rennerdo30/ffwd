@@ -1,0 +1,358 @@
+//! Damage-only painting (AGENTS.md performance rule 5) for worker messages:
+//! whatever a message changes on screen, it must also mark for repaint.
+//! Each case paints a demo screen, applies one message, paints only the
+//! damage, and compares the result with a fresh full paint.
+
+use super::*;
+use crate::demo;
+use ffwd_core::changes::{Entry, WorkStatus};
+use ffwd_core::hosting::{Ci, PullRequest};
+
+const W: usize = 1280;
+const H: usize = 800;
+
+type Apply = fn(&mut Ui);
+
+fn oid(n: u8) -> Oid {
+    Oid::from_hex(format!("{n:02x}").repeat(20).as_bytes()).unwrap_or_default()
+}
+
+fn commit(n: u8, parent: u8) -> Commit {
+    Commit {
+        id: oid(n),
+        parents: vec![oid(parent)],
+        author: "Robin Example".into(),
+        email: "robin@example.invalid".into(),
+        time: 1_795_000_000,
+        subject: "feat: arrives while the window is open".into(),
+        has_body: false,
+    }
+}
+
+fn entry(path: &str, staged: u8, unstaged: u8) -> Entry {
+    Entry { path: path.into(), old_path: None, staged, unstaged, conflicted: false }
+}
+
+fn activity(ok: bool) -> Box<ActivityEntry> {
+    Box::new(ActivityEntry {
+        at: 1_795_000_000,
+        repo: "ffwd".into(),
+        title: "Push".into(),
+        ok,
+        summary: "a result".into(),
+        ms: 12,
+        ran: Vec::new(),
+    })
+}
+
+/// One of everything a worker can report about the open repository.
+fn messages() -> Vec<(&'static str, Apply)> {
+    vec![
+        ("a history batch, more to come", |u| {
+            u.on_tab_msg(1, Msg::Log { batch: vec![commit(0xa1, 0xa2)], done: false, elapsed_ms: 9.0 })
+        }),
+        ("the last history batch", |u| {
+            u.on_tab_msg(1, Msg::Log { batch: vec![commit(0xb1, 0xb2)], done: true, elapsed_ms: 12.0 })
+        }),
+        ("status: clean", |u| u.on_tab_msg(1, Msg::Status(StatusSummary::default()))),
+        ("status: conflicts", |u| {
+            u.on_tab_msg(1, Msg::Status(StatusSummary { staged: 1, unstaged: 44, untracked: 0, conflicted: 3 }))
+        }),
+        ("refs: detached, no branches", |u| {
+            u.on_tab_msg(1, Msg::Refs(Ok(Refs { head: Some(oid(1)), ..Refs::default() })))
+        }),
+        ("a merge stopped", |u| u.on_tab_msg(1, Msg::InProgress(Some("merge")))),
+        ("the merge is over", |u| u.on_tab_msg(1, Msg::InProgress(None))),
+        ("commits to push and pull", |u| u.on_tab_msg(1, Msg::SyncMarks(vec![oid(1)], vec![oid(2)]))),
+        ("no CI runs", |u| u.on_tab_msg(1, Msg::CiRuns(vec![(oid(1).to_string(), Ci::Failed, String::new())]))),
+        ("other pull requests", |u| {
+            u.on_tab_msg(
+                1,
+                Msg::PullRequests(Ok(vec![PullRequest {
+                    number: 7,
+                    title: "One".into(),
+                    head: "one".into(),
+                    author: "robin".into(),
+                    draft: false,
+                    url: "https://example.invalid/7".into(),
+                }])),
+            )
+        }),
+        ("an operation failed", |u| u.on_tab_msg(1, Msg::Activity(activity(false)))),
+        ("an operation worked", |u| u.on_tab_msg(1, Msg::Activity(activity(true)))),
+        ("the working tree changed", |u| {
+            u.on_tab_msg(
+                1,
+                Msg::Changes(Ok(WorkStatus {
+                    entries: vec![entry("a.txt", b'.', b'M'), entry("b.txt", b'A', b'.')],
+                    truncated: false,
+                })),
+            )
+        }),
+        ("the working tree is unreadable", |u| u.on_tab_msg(1, Msg::Changes(Err("no".into())))),
+        ("a reflog", |u| u.on_tab_msg(1, Msg::Reflog(Ok(Vec::new())))),
+        ("a notice", |u| u.on_tab_msg(1, Msg::Notice("Something happened".into()))),
+        ("a worker panicked", |u| u.on_tab_msg(1, Msg::WorkerPanic("test".into()))),
+        ("details of a commit failed", |u| {
+            let seq = u.r.seq;
+            u.on_tab_msg(1, Msg::Details { seq, result: Err("no".into()) })
+        }),
+    ]
+}
+
+fn demo_ui(style: &str) -> Option<Ui> {
+    let mut te = TextEngine::new();
+    let f = load_fonts(&mut te)?;
+    let sinks: SinkFactory = Arc::new(|_| Arc::new(|_| {}));
+    let empty = crate::settings::Settings::parse("");
+    let mut ui = Ui::new(te, f, empty.clone(), empty, Some((1, PathBuf::from("/demo/ffwd"))), sinks, W, H, 1.0);
+    demo::populate(&mut ui);
+    ui.set_side_style(style);
+    Some(ui)
+}
+
+/// Everything the pointer can hit, as text.
+fn targets(ui: &Ui) -> String {
+    let c = &ui.r.changes;
+    let rebase = match &ui.r.rebase {
+        Some(rebase_view::RebaseState::Ready(p)) => format!("{:?}", p.hits),
+        _ => String::new(),
+    };
+    [
+        format!("top {:?}", ui.top_buttons),
+        format!("changes {:?} {:?}", c.hits, c.strip),
+        format!("files {:?}", ui.r.files.hits),
+        format!("activity {:?}", ui.activity.hits),
+        format!("reflog {:?}", ui.r.reflog.hits),
+        format!("rebase {rebase}"),
+        format!("agents {:?}", ui.agent_view.as_ref().map(|v| &v.hits)),
+        format!("settings {:?}", ui.settings_view.as_ref().map(|v| &v.hits)),
+        format!("diff bar {:?} {:?}", ui.diff_bar_hits, ui.diff_strip),
+        format!("list head {:?} {:?} {:?}", ui.scope_rect, ui.head_find_rect, ui.compare_btns),
+        format!("status bar {:?}", ui.notice_btn),
+    ]
+    .join("\n")
+}
+
+/// Paints the damage, then everything: what the damage missed, as the box
+/// of differing pixels or the click targets that moved.
+fn stale(ui: &mut Ui, screen: &mut [u32]) -> Option<String> {
+    ui.paint(&mut Canvas::new(screen, W, H), false);
+    let hits = targets(ui);
+    let mut fresh = vec![0u32; W * H];
+    ui.paint(&mut Canvas::new(&mut fresh, W, H), true);
+    let (mut x0, mut y0, mut x1, mut y1) = (W, H, 0, 0);
+    for (i, (a, b)) in screen.iter().zip(&fresh).enumerate() {
+        if a != b {
+            let (x, y) = (i % W, i / W);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    if x1 >= x0 && y1 >= y0 {
+        return Some(format!("stale pixels in x {x0}..={x1}, y {y0}..={y1}"));
+    }
+    let want = targets(ui);
+    let moved = hits.lines().zip(want.lines()).find(|(a, b)| a != b);
+    moved.map(|(a, b)| format!("wrong click targets:\n    {a}\n  instead of\n    {b}"))
+}
+
+fn check(style: &str, screens: &[&str], bad: &mut Vec<String>) {
+    for screen in screens {
+        for (what, apply) in messages() {
+            let Some(mut ui) = demo_ui(style) else { return };
+            if demo::apply_screen(&mut ui, screen) != Ok(false) {
+                continue;
+            }
+            let mut px = vec![0u32; W * H];
+            ui.paint(&mut Canvas::new(&mut px, W, H), true);
+            apply(&mut ui);
+            if let Some(r) = stale(&mut ui, &mut px) {
+                bad.push(format!("{style} sidebar, {screen}: '{what}' leaves {r}"));
+            }
+        }
+    }
+}
+
+fn assert_none(bad: Vec<String>) {
+    assert!(bad.is_empty(), "{} stale repaints:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// The screens in thirds, so the tests run side by side.
+fn third(k: usize) -> Vec<&'static str> {
+    demo::SCREENS.iter().copied().skip(k).step_by(3).collect()
+}
+
+fn check_messages(k: usize) {
+    let mut bad = Vec::new();
+    check("list", &third(k), &mut bad);
+    assert_none(bad);
+}
+
+#[test]
+fn messages_repaint_what_they_change_1() {
+    check_messages(0);
+}
+
+#[test]
+fn messages_repaint_what_they_change_2() {
+    check_messages(1);
+}
+
+#[test]
+fn messages_repaint_what_they_change_3() {
+    check_messages(2);
+}
+
+#[test]
+fn messages_repaint_what_they_change_in_every_sidebar_style() {
+    let mut bad = Vec::new();
+    for style in ["rail", "tabs", "bar"] {
+        check(style, &["history", "changes"], &mut bad);
+    }
+    assert_none(bad);
+}
+
+/// Input that only moves around (no clicks: those may start programs).
+/// The screen is never repainted in full between steps, so a stale pixel
+/// left by any step shows up.
+fn check_inputs(k: usize) {
+    const STEP_X: usize = 83;
+    const STEP_Y: usize = 37;
+    let mut bad = Vec::new();
+    for screen in third(k) {
+        let Some(mut ui) = demo_ui("list") else { return };
+        if demo::apply_screen(&mut ui, screen) != Ok(false) {
+            continue;
+        }
+        let mut px = vec![0u32; W * H];
+        ui.paint(&mut Canvas::new(&mut px, W, H), true);
+        let mut step = |ui: &mut Ui, what: String| {
+            if let Some(r) = stale(ui, &mut px) {
+                bad.push(format!("{screen}: {what} leaves {r}"));
+                // Start the next step from a clean screen.
+                ui.paint(&mut Canvas::new(&mut px, W, H), true);
+            }
+        };
+        let keys = [
+            Key::Down,
+            Key::Down,
+            Key::Up,
+            Key::Tab,
+            Key::Down,
+            Key::Right,
+            Key::Left,
+            Key::Tab,
+            Key::PageDown,
+            Key::End,
+            Key::Home,
+            Key::Tab,
+            Key::Down,
+            Key::PageUp,
+            Key::BackTab,
+            Key::Up,
+            Key::BackTab,
+        ];
+        for (i, key) in keys.into_iter().enumerate() {
+            ui.key(key);
+            step(&mut ui, format!("key {i} {key:?}"));
+        }
+        for y in (5..H).step_by(STEP_Y) {
+            for x in (3..W).step_by(STEP_X) {
+                ui.pointer(x as i32, y as i32);
+                // Many points in one row share a check: hovering leaves a
+                // trail only when it is not repainted.
+                if x + STEP_X >= W || (x / STEP_X) % 4 == 3 {
+                    step(&mut ui, format!("hover near {x},{y}"));
+                }
+            }
+        }
+        for (x, y) in [(100, 300), (600, 200), (600, 600), (1100, 600), (300, 600)] {
+            for lines in [3.0, -3.0, 40.0, -40.0] {
+                ui.wheel(x, y, lines);
+                step(&mut ui, format!("wheel {lines} at {x},{y}"));
+            }
+            ui.right_click(x, y);
+            step(&mut ui, format!("right click at {x},{y}"));
+            if ui.menu.is_some() {
+                ui.key(Key::Down);
+                step(&mut ui, format!("Down in the menu at {x},{y}"));
+                ui.key(Key::Esc);
+                step(&mut ui, format!("closing the menu at {x},{y}"));
+            }
+        }
+        ui.pointer_left();
+        step(&mut ui, "the pointer leaving".into());
+    }
+    assert_none(bad);
+}
+
+#[test]
+fn inputs_repaint_what_they_change_1() {
+    check_inputs(0);
+}
+
+#[test]
+fn inputs_repaint_what_they_change_2() {
+    check_inputs(1);
+}
+
+#[test]
+fn inputs_repaint_what_they_change_3() {
+    check_inputs(2);
+}
+
+/// Hovering a hunk's button repaints only that button. The click that
+/// follows must still act on the hunk it points at, unified and side by side.
+#[test]
+fn a_hunk_button_keeps_its_hunk_after_hovering() {
+    use changes_view::CHit;
+    for split in [false, true] {
+        let Some(mut ui) = demo_ui("list") else { return };
+        assert_eq!(demo::apply_screen(&mut ui, "changes"), Ok(false));
+        ui.diff_split = split;
+        let mut px = vec![0u32; W * H];
+        ui.paint(&mut Canvas::new(&mut px, W, H), true);
+        let hunks = |ui: &Ui| -> Vec<(Rect, usize)> {
+            let hit = |h: &(Rect, CHit)| if let CHit::Hunk(n) = h.1 { Some((h.0, n)) } else { None };
+            ui.r.changes.hits.iter().filter_map(hit).collect()
+        };
+        let before = hunks(&ui);
+        assert_eq!(before.iter().map(|h| h.1).collect::<Vec<_>>(), [0, 1], "both hunks have a button");
+        for &(r, n) in before.iter().rev() {
+            ui.pointer(r.x + r.w / 2, r.y + r.h / 2);
+            ui.paint(&mut Canvas::new(&mut px, W, H), false);
+            let i = ui.change_hit_at(r.x + r.w / 2, r.y + r.h / 2).map(|i| ui.r.changes.hits[i].1);
+            assert_eq!(i, Some(CHit::Hunk(n)), "split {split}: the button of hunk {n}");
+            assert_eq!(hunks(&ui), before, "split {split}: hovering hunk {n} moved the click targets");
+        }
+    }
+}
+
+/// A right click or a key in a view must not act on the history it covers:
+/// no commit menu, no moved selection, no hidden search bar.
+#[test]
+fn a_covered_history_gets_no_input() {
+    for screen in ["files", "activity", "reflog", "rebase"] {
+        let Some(mut ui) = demo_ui("list") else { return };
+        assert_eq!(demo::apply_screen(&mut ui, screen), Ok(false));
+        let mut px = vec![0u32; W * H];
+        ui.paint(&mut Canvas::new(&mut px, W, H), true);
+        // An empty part of the view, over the hidden commit list.
+        let b = ui.lay.list_body;
+        ui.right_click(b.right() - 30, b.bottom() - 6);
+        let menu = ui.menu.as_ref().map(|m| m.items.iter().map(|i| i.label.clone()).collect::<Vec<_>>());
+        let commit_menu = menu.unwrap_or_default().iter().any(|l| l.contains("Copy SHA") && screen != "reflog");
+        assert!(!commit_menu, "{screen}: a right click opened the menu of a hidden commit");
+        if ui.menu.is_some() {
+            ui.key(Key::Esc);
+        }
+        let sel = ui.r.sel;
+        for k in [Key::End, Key::PageDown, Key::Char(' ')] {
+            ui.key(k);
+        }
+        assert_eq!(ui.r.sel, sel, "{screen}: a key moved the hidden history's selection");
+        assert!(!ui.diff_max, "{screen}: Space enlarged the hidden commit");
+        ui.key(Key::Ctrl('f'));
+        assert!(ui.r.search.is_none(), "{screen}: Ctrl+F opened a hidden search bar");
+    }
+}
