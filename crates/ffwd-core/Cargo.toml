@@ -12,7 +12,7 @@ include = ["src/**/*.rs", "LICENSE"]
 
 [dependencies]
 # Already in the build through ffwd-update: reads the GitHub CLI's JSON.
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 # Job objects end a cancelled git with every helper it started (ssh,
 # remote helpers). Already in the build through ffwd-app: no new crates.
