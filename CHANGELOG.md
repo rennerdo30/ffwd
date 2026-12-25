@@ -2,11 +2,15 @@
 
 ## Unreleased
 
+## 0.2.0-beta.14
+
+A serious staging fix, a window that is easier to look at, and two dead ends closed: pushing a rewritten branch, and undo. **Please update from any earlier beta.**
+
+- **Fix, staging the wrong hunk:** in Local Changes, hovering the second (or a later) hunk's **Stage hunk** button and clicking it staged the first hunk instead. Buttons now always act on the hunk they belong to; the same goes for **Unstage hunk**, side by side, and the conflict resolver, where hovering one conflict's buttons made the others stop answering.
 - **Push a rewritten branch:** after an amend, a rebase or a reset, a refused push now asks whether to replace the remote branch and names the commits that go. It only goes through while the remote still has exactly those commits. Commits somebody else pushed are never replaced; ffwd offers to pull them in. Also in the Push button's right-click menu.
 - **Undo and redo in the history:** a button after every merge, rebase, cherry-pick, revert and reset, and `Ctrl+Z`. Uncommitted changes are kept.
-- **Command palette:** entries that only said they were not built yet are gone.
 
-A window that is easier to look at, a serious staging fix, and current dependencies.
+**Easier to look at**
 
 - **Text is evenly spaced:** letters sit at thirds of a pixel instead of being rounded to whole ones, which had made the gaps between them uneven in all of ffwd.
 - **Calmer colours, clearer steps:** softer text on a slightly lighter dark theme (the last releases had gone back to near-white on near-black), a white light theme, and two surfaces, chrome and content, instead of six with lines around them.
@@ -16,9 +20,13 @@ A window that is easier to look at, a serious staging fix, and current dependenc
 - **Less around it:** no tab strip while one repository is open (its name in the top bar opens another; a right click there has the tab menu), and no empty status bar.
 - **One filled button per view** for its main action. Commit is off while a merge still has conflicts, since Git refuses it.
 - **Local Changes** has the same Unified | Split switch as the history.
-- **Fix, staging the wrong hunk:** in Local Changes, hovering the second (or a later) hunk's **Stage hunk** button and clicking it staged the first hunk instead. Buttons now always act on the hunk they belong to; the same goes for **Unstage hunk**, side by side, and the conflict resolver, where hovering one conflict's buttons made the others stop answering.
-- **Fix, hidden history:** a right click or a key in Files, Activity, Reflog or an interactive rebase no longer acts on the commit list behind it (it could open the menu of a commit you did not see, move its selection, or open a search bar nobody could see). `End` in a file goes to its end.
-- **Fix, stale parts of the window:** the commit count in the sidebar follows the history while it loads, a stopped merge or rebase shows in the sidebar at once, the diff's title follows the selected file in Local Changes, the tabs in Files stay clickable after the pointer moved over the tree, and scrolling behind the open palette no longer smears it.
+
+**Also fixed**
+
+- **Hidden history:** a right click or a key in Files, Activity, Reflog or an interactive rebase no longer acts on the commit list behind it (it could open the menu of a commit you did not see, move its selection, or open a search bar nobody could see). `End` in a file goes to its end.
+- **Stale parts of the window:** the commit count in the sidebar follows the history while it loads, a stopped merge or rebase shows in the sidebar at once, the diff's title follows the selected file in Local Changes, the tabs in Files stay clickable after the pointer moved over the tree, and scrolling behind the open palette no longer smears it.
+- **Dialogs** are as tall as their text.
+- **Command palette:** entries that only said they were not built yet are gone.
 - **Dependencies:** Rust 1.101.0 and every library at its latest stable version that has been out for at least three days.
 
 ## 0.2.0-beta.13
