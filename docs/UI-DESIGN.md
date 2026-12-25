@@ -124,6 +124,10 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Remove** asks first. Only ffwd's remote-tracking branches go; the server is untouched, and the notice names `git remote add …` to bring it back.
 - **Test connection** runs `git ls-remote --heads` with a 30 s limit and reports how many branches answered.
 - **Cancel:** while a fetch, pull or push runs, its button reads "Fetching…" and shows **Cancel** on hover; clicking it (or the palette command) ends git and every helper it started.
+- **Pushing a rewritten branch** (FF-71): when the remote refuses a push because the branch was amended, rebased or reset, ffwd fetches that branch, compares, and asks.
+  - **Replace origin/<branch>?** names how many commits go and which of them were changed or dropped, and warns on the default branch. The push carries a lease on exactly the commit shown (`--force-with-lease=<ref>:<sha>`), so a push by somebody else in the meantime makes it fail, also when an automatic fetch already saw it.
+  - If the remote has commits that were never on the local branch (its reflog decides), replacing is not offered, only pulling them in.
+  - The same question is in the Push button's right-click menu and in the palette. A plain `--force` exists nowhere.
 - **Diverged pull:** when both sides have new commits and Git's settings don't decide, a dialog offers **Merge** or **Rebase**.
 - **Branches and tags on the remote:** a branch's menu has "Push <branch> to origin" (sets the upstream); a tag's menu has "Push tag" and "Delete tag on origin…"; a remote branch's menu has "Delete <branch> on <remote>…". Deleting asks first and names the command that pushes it back.
 
@@ -137,6 +141,12 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Detail (right):** each git command the operation ran (`$ git …`), with its exit code, its duration and what it printed. Errors are red.
 - **Keys:** `↑`/`↓` move; `j`/`k`/Space scroll the detail; `Ctrl+C` copies the entry with its commands and output; `Esc` goes back to the history.
 - **Privacy and memory:** the log lives in memory only, capped at 500 entries and 200 commands of 16 KB output each; nothing is written to disk.
+
+## Undo in the history (FF-72)
+
+- After a merge, rebase, cherry-pick, revert or reset the notice has an **Undo** button; `Ctrl+Z` in the history and the palette do the same. After an undo it says **Redo**.
+- Undo covers the last operation, and only while the branch still is where that operation left it. Uncommitted changes stay; if they are in the way, nothing changes and the notice says what to do.
+- What a hard reset threw away is not a commit and does not come back; the question before it says so.
 
 ## Interactive rebase (FF-37)
 

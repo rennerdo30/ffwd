@@ -358,3 +358,23 @@ fn a_covered_history_gets_no_input() {
         assert!(ui.r.search.is_none(), "{screen}: Ctrl+F opened a hidden search bar");
     }
 }
+
+/// A question's text ends above its buttons, however long it is and however
+/// narrow the window, and what is painted is what takes the clicks.
+#[test]
+fn a_question_is_as_tall_as_its_text() {
+    for (w, h, scale) in [(1280, 800, 1.0), (640, 700, 1.0), (1920, 1200, 1.5)] {
+        let Some(mut ui) = demo_ui("list") else { return };
+        ui.resize(w, h, scale);
+        assert_eq!(demo::apply_screen(&mut ui, "dialog"), Ok(false));
+        let mut px = vec![0u32; w * h];
+        ui.paint(&mut Canvas::new(&mut px, w, h), true);
+        let r = ui.dialog_rect();
+        let d = ui.dialog.as_ref().unwrap();
+        assert!(d.rows >= 7, "the demo question is a long one: {}", d.rows);
+        let text_end = r.y + ui.px(62.0 + (d.rows - 1) as f32 * 18.0);
+        let button = d.hits.iter().map(|b| b.0.y).min().unwrap();
+        assert!(button - text_end >= ui.px(18.0), "{w}x{h}: text to {text_end}, buttons from {button}");
+        assert!(d.hits.iter().all(|b| b.0.bottom() < r.bottom() && b.0.right() < r.right()));
+    }
+}

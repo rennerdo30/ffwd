@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Push a rewritten branch:** after an amend, a rebase or a reset, a refused push now asks whether to replace the remote branch and names the commits that go. It only goes through while the remote still has exactly those commits. Commits somebody else pushed are never replaced; ffwd offers to pull them in. Also in the Push button's right-click menu.
+- **Undo and redo in the history:** a button after every merge, rebase, cherry-pick, revert and reset, and `Ctrl+Z`. Uncommitted changes are kept.
+- **Command palette:** entries that only said they were not built yet are gone.
+
 A window that is easier to look at, a serious staging fix, and current dependencies.
 
 - **Text is evenly spaced:** letters sit at thirds of a pixel instead of being rounded to whole ones, which had made the gaps between them uneven in all of ffwd.

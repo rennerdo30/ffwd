@@ -4,6 +4,7 @@
 
 use ffwd_core::diff::{self, Details, FileDiff};
 use ffwd_core::refs::{self, Refs, StatusSummary};
+use ffwd_core::undo::{self, Back, Point};
 use ffwd_core::{Commit, Git, Oid, log};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -156,7 +157,14 @@ pub enum Msg {
         new: Option<Result<crate::image::Img, String>>,
     },
     /// A branch, tag or history operation ended.
-    RefOp(Result<String, ffwd_core::refops::OpError>),
+    /// (with the way back, when it moved the branch).
+    RefOp(Result<String, ffwd_core::refops::OpError>, Option<Box<Point>>),
+    /// What a forced push would replace (FF-71). `asked`: the user chose it;
+    /// otherwise a normal push was refused.
+    ForcePlan {
+        asked: bool,
+        result: Result<ffwd_core::force::Verdict, String>,
+    },
     /// What a discard removed (for Ctrl+Z).
     Discarded(ffwd_core::changes::Backup),
     /// The last commit's message, for amend.
@@ -245,9 +253,32 @@ pub enum RefOp {
     /// Make the URLs relative: one submodule (by name) or all.
     SubRelative(Option<String>),
     SubAbsolute(String),
+    /// Replace the remote branch, exactly as the plan showed it (FF-71).
+    ForcePush(Box<ffwd_core::force::Plan>),
+    /// Take a history operation back, or redo it (FF-72).
+    UndoHistory(Box<Point>),
 }
 
 impl RefOp {
+    /// What Undo calls this operation and how it goes back, for those that
+    /// move the current branch.
+    fn undoable(&self) -> Option<(String, Back)> {
+        use ffwd_core::refops::{MergeMode, ResetMode};
+        Some(match self {
+            // A squash leaves changes to commit; the branch stays.
+            RefOp::Merge(_, MergeMode::Squash) => return None,
+            RefOp::Merge(w, _) => (format!("the merge of {w}"), Back::Files),
+            RefOp::Rebase(o) => (format!("the rebase onto {o}"), Back::Files),
+            RefOp::RebaseInteractive(..) => ("the interactive rebase".into(), Back::Files),
+            RefOp::CherryPick(_) => ("the cherry-pick".into(), Back::Files),
+            RefOp::Revert(_) => ("the revert".into(), Back::Files),
+            RefOp::Reset(_, ResetMode::Soft) => ("the reset".into(), Back::Branch),
+            RefOp::Reset(_, ResetMode::Mixed) => ("the reset".into(), Back::Index),
+            RefOp::Reset(_, ResetMode::Hard) => ("the reset".into(), Back::Files),
+            _ => return None,
+        })
+    }
+
     /// What the activity log calls it.
     pub fn title(&self) -> String {
         match self {
@@ -301,6 +332,9 @@ impl RefOp {
             RefOp::SubRelative(Some(n)) => format!("Make the URL of {n} relative"),
             RefOp::SubRelative(None) => "Make submodule URLs relative".into(),
             RefOp::SubAbsolute(n) => format!("Make the URL of {n} absolute"),
+            RefOp::ForcePush(p) => format!("Replace {}", p.shown),
+            RefOp::UndoHistory(p) if p.redo => format!("Redo {}", p.what),
+            RefOp::UndoHistory(p) => format!("Undo {}", p.what),
         }
     }
 
@@ -344,6 +378,9 @@ impl RefOp {
             RefOp::SubAdd(..) => "Adding the submodule",
             RefOp::SubMove(..) => "Moving the submodule",
             RefOp::SubRelative(_) | RefOp::SubAbsolute(_) => "Rewriting submodule URLs",
+            RefOp::ForcePush(_) => "Pushing",
+            RefOp::UndoHistory(p) if p.redo => "Redoing",
+            RefOp::UndoHistory(_) => "Undoing",
         }
     }
 }
@@ -356,6 +393,10 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
         let verb = op.verb();
         let s2 = sink.clone();
         let hook: ffwd_core::git::ProgressHook = Arc::new(move |line| s2(Msg::RefProgress(format!("{verb}… {line}"))));
+        // Where the branch is now, for the way back (outside the recording:
+        // the activity log shows the operation's own commands).
+        let undoable = op.undoable();
+        let start = undoable.as_ref().and_then(|_| undo::position(&git));
         let (res, ran) = ffwd_core::git::with_progress(hook, || {
             ffwd_core::git::recording(|| match &op {
                 RefOp::Checkout(t) => r::checkout(&git, t),
@@ -405,6 +446,8 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
                 RefOp::SubMove(p, n) => ffwd_core::submodules::move_to(&git, p, n),
                 RefOp::SubRelative(n) => ffwd_core::submodules::make_relative(&git, n.as_deref()),
                 RefOp::SubAbsolute(n) => ffwd_core::submodules::make_absolute(&git, n),
+                RefOp::ForcePush(p) => ffwd_core::force::push(&git, p),
+                RefOp::UndoHistory(p) => undo::undo(&git, p),
             })
         });
         let (ok, summary) = match &res {
@@ -413,7 +456,13 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
         };
         let ms = t.elapsed().as_millis() as u32;
         sink(Msg::Activity(Box::new(crate::ui::ActivityEntry::new(&git, op.title(), ok, summary, ms, ran))));
-        sink(Msg::RefOp(res));
+        let back = match (&res, &op, undoable) {
+            (Err(_), ..) => None,
+            (_, RefOp::UndoHistory(p), _) => Some(undo::reversed(p)),
+            (_, _, Some((what, how))) => undo::point(&git, start, &what, how),
+            _ => None,
+        };
+        sink(Msg::RefOp(res, back.map(Box::new)));
         sink(Msg::InProgress(r::in_progress(&git)));
     });
 }
@@ -434,6 +483,15 @@ pub enum ChangeOp {
     SaveResolved(String, String),
     /// Continue the stopped operation.
     Continue(&'static str),
+}
+
+/// Looks up what a forced push of the current branch would replace. It
+/// fetches that branch first, so the answer is not about an old state.
+pub fn force_plan(git: Git, asked: bool, sink: &Sink) {
+    spawn("force-plan", sink, move |sink| {
+        let result = ffwd_core::force::plan(&git).map_err(|e| e.to_string());
+        sink(Msg::ForcePlan { asked, result });
+    });
 }
 
 /// Lists ignored files and folders (Local Changes, on request).

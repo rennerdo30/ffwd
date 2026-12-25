@@ -400,6 +400,8 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             R::SubAdd(..) => Glyph::Plus,
             R::SubMove(..) => Glyph::Folder,
             R::SubRelative(_) | R::SubAbsolute(_) => Glyph::Link,
+            R::ForcePush(_) => Glyph::Push,
+            R::UndoHistory(_) => Glyph::Undo,
         })
     };
     match act {
@@ -427,6 +429,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::OpenUrl(_) => Some(Glyph::Link),
         M::CopyPatch(_) => Some(Glyph::Patch),
         M::CreatePr => Some(Glyph::PullRequest),
+        M::ForcePush => Some(Glyph::Push),
         M::ShowCommit(_) => Some(Glyph::Commit),
         M::OpenFile(_, true) | M::OpenFileAt(..) => Some(Glyph::Editor),
         M::OpenFile(_, false) => Some(Glyph::Link),

@@ -50,7 +50,7 @@ Two speed tiers for UI work, measured on the owner PC (2026-11-27, Rust 1.100.0)
   Keeps parsed fonts and the synthetic in-memory repository hot in memory on `127.0.0.1`. Token reloads take ~0.3 ms; full 1600×1000 PNG capture takes ~20–35 ms; programmatic `--audit` (WCAG contrast, pane/hit-rect overlaps, ellipsis count, partial-paint parity) takes < 1 ms.
 - **Tier 1 — Sub-second Rust UI code → multi-screen batch capture:**
   ```sh
-  pwsh scripts/ui-snap.ps1                         # dev-ui build + all 12 screens × dark/light (24 PNGs)
+  pwsh scripts/ui-snap.ps1                         # dev-ui build + all 13 screens × dark/light (26 PNGs)
   pwsh scripts/ui-snap.ps1 -Only sheet -Audit      # component reference sheet + JSON audit
   pwsh scripts/ui-snap.ps1 -Cranelift -Only history # optional nightly Cranelift codegen
   ```

@@ -10,6 +10,7 @@ pub mod clone;
 pub mod conflict;
 pub mod diff;
 pub mod files;
+pub mod force;
 pub mod git;
 pub mod graph;
 pub mod hosting;
@@ -25,6 +26,7 @@ pub mod search;
 pub mod stash;
 pub mod submodules;
 pub mod tools;
+pub mod undo;
 pub mod web;
 
 pub use git::{Git, GitError};

@@ -30,6 +30,7 @@ pub const SCREENS: &[&str] = &[
     "settings",
     "agents",
     "palette",
+    "dialog",
     "activity",
     "reflog",
     "rebase",
@@ -415,6 +416,32 @@ fn populate_reflog(ui: &mut Ui) {
     );
 }
 
+/// The question before a rewritten branch replaces the one on the remote:
+/// the longest text a dialog of ffwd shows.
+fn populate_dialog(ui: &mut Ui) {
+    use ffwd_core::force::{Gone, Plan, Verdict};
+    let gone = |short: &str, author: &str, subject: &str, rewritten| Gone {
+        short: short.into(),
+        author: author.into(),
+        subject: subject.into(),
+        rewritten,
+    };
+    let plan = Plan {
+        remote: "origin".into(),
+        branch: "main".into(),
+        to: "refs/heads/main".into(),
+        expect: oid(3).to_string(),
+        shown: "origin/main".into(),
+        gone: vec![
+            gone("037aa7c", "Maya Lin", "fix(graph): match column width to visible lanes", false),
+            gone("049fa7c", "Samir Patel", "perf(render): skip off-clip glyph rasterisation", true),
+        ],
+        count: 2,
+        is_default: true,
+    };
+    ui.on_tab_msg(1, Msg::ForcePlan { asked: false, result: Ok(Verdict::Replace(Box::new(plan))) });
+}
+
 fn populate_rebase(ui: &mut Ui) {
     let steps = vec![
         RebaseStep {
@@ -474,6 +501,10 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         }
         "palette" => {
             ui.open_palette_with("feat");
+            Ok(false)
+        }
+        "dialog" => {
+            populate_dialog(ui);
             Ok(false)
         }
         "activity" => {

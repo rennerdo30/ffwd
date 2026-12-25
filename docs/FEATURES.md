@@ -101,7 +101,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Squash, drop, cherry-pick several commits | M2 | |
 | Cherry-pick and revert, merge commits too | Partial | Single commits are built; merge commits come later |
 | Reset soft, mixed, hard | **Built** | Backup ref before every reset |
-| Undo button for reset, rebase and merge | M1 | The backup refs exist; the notice still names the `git` command to type |
+| Undo and redo a merge, rebase, cherry-pick, revert or reset | **Built** | The **Undo** button in the notice or `Ctrl+Z` in the history. It refuses when the branch moved on since or uncommitted work would be lost |
 | Revert one file's bad merge resolution | M2 | |
 | Git-flow (option to not merge a release into develop) | M3 | |
 | Bisect: good and bad marks in colour, clickable refs in the status bar | M2 | |
@@ -121,7 +121,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Feature | ffwd | Notes |
 |---|---|---|
 | Fetch, pull, push with progress | **Built** | |
-| Force push, only when the remote is unchanged (`--force-with-lease`) | M1 | Missing: after amend, rebase or reset of a pushed branch, Push is rejected |
+| Force push, only when the remote is unchanged (`--force-with-lease`) | **Built** | Offered when a push is refused, in the Push button's right-click menu and in the palette. It names the commits that go; commits that were never on your branch are never replaced |
 | Push to all remotes at once | M2 | |
 | Cancel a running operation | **Built** | The busy button (or the palette) cancels; git and every helper it started end (job object on Windows) |
 | Automatic fetch; prune on fetch | **Built** | Every 10 minutes by default (Settings: Off, 5, 10, 30 min); quiet unless something new arrives; never asks for credentials; fetch prunes |
