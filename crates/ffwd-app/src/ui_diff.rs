@@ -253,14 +253,14 @@ impl Ui {
                 let cell = Rect::new(x0, y, half - 1, lh);
                 let Some(i) = li else {
                     // Nothing on this side: a quiet hatch-free fill.
-                    cv.fill(cell, BG_SIDEBAR());
+                    cv.fill(cell, BG_PANEL());
                     continue;
                 };
                 let line = &diff.lines[i];
                 let (bg, fg, gut) = match (line.kind, side) {
                     (LineKind::Del, _) => (DEL_BG(), DEL_TEXT(), DIFF_DEL_LINE()),
                     (LineKind::Add, _) => (ADD_BG(), ADD_TEXT(), DIFF_ADD_LINE()),
-                    _ => (BG(), TEXT_2(), BG_SIDEBAR()),
+                    _ => (BG(), TEXT_2(), BG()),
                 };
                 cv.fill(cell, bg);
                 cv.fill(Rect::new(x0, y, num_w as i32, lh), gut);
@@ -447,17 +447,12 @@ impl Ui {
         // keeping the default bar uncluttered and giving the file path room.
         // The `…` menu and `w` still toggle it anytime.
         let ws = self.diff_opts.ignore_whitespace;
-        let ws_label = "WS ignored";
+        let ws_label = "Whitespace ignored";
         let segw =
             |ui_: &mut Ui, label: &str| (ui_.te.measure(semi, ui_.pf(11.5), label) + ui_.pf(14.0)) as i32 + ui_.px(2.0);
         let sep = self.px(9.0);
         let w_ws = if ws { segw(self, ws_label) + sep } else { 0 };
-        let w_split_s = (self.te.measure(semi, self.pf(11.5), "Split") + self.pf(14.0)) as i32;
-        let w_split_u = (self.te.measure(semi, self.pf(11.5), "Unified") + self.pf(14.0)) as i32;
-        let track_pad = self.px(2.0);
-        let track_gap = self.px(2.0);
-        let w_split_track = w_split_u + track_gap + w_split_s + track_pad * 2;
-        let w_split = w_split_track + sep;
+        let w_split = self.split_track_w() + sep;
         // Room for the controls, keeping generous space for the file name on the left.
         let mut room = x - bar.x - self.px(120.0);
         let mut fits = |w: i32| {
@@ -485,46 +480,58 @@ impl Ui {
         }
         if show_split {
             divider(self, cv, &mut x);
-            // Quiet borderless recessed track containing the Unified | Split segments.
-            let track = Rect::new(x - w_split_track, y, w_split_track, h);
-            cv.fill_round(track, rad, BG_INPUT());
-            let inner_y = y + track_pad;
-            let inner_h = (h - track_pad * 2).max(1);
-            let inner_rad = (rad - self.pf(1.0)).max(2.0);
-            let split = self.diff_split;
-            let r_s = Rect::new(track.right() - track_pad - w_split_s, inner_y, w_split_s, inner_h);
-            let r_u = Rect::new(r_s.x - track_gap - w_split_u, inner_y, w_split_u, inner_h);
-            for (r, label, on, hit) in
-                [(r_s, "Split", split, DiffBar::Split), (r_u, "Unified", !split, DiffBar::Unified)]
-            {
-                let hot = self.is_hot(Hot::DiffBar(hits.len()));
-                if on {
-                    cv.fill_round(r, inner_rad, BG_CHOSEN());
-                } else if hot {
-                    cv.fill_round(r, inner_rad, CONTROL_HOVER());
-                }
-                let font = if on { semi } else { ui };
-                let fg = if on || hot { TEXT() } else { TEXT_3() };
-                let tw = self.te.measure(font, self.pf(11.5), label);
-                self.te.draw(
-                    cv,
-                    font,
-                    self.pf(11.5),
-                    r.x as f32 + (r.w as f32 - tw) / 2.0,
-                    base,
-                    label,
-                    fg,
-                    r.w as f32,
-                );
-                hits.push((r, hit));
-            }
-            x = track.x - self.px(2.0);
+            let hot = (Hot::DiffBar(hits.len() + 1), Hot::DiffBar(hits.len()));
+            let (r_u, r_s, left) = self.paint_split_track(cv, x, y, h, hot);
+            hits.push((r_s, DiffBar::Split));
+            hits.push((r_u, DiffBar::Unified));
+            x = left - self.px(2.0);
         }
         // Controls pushed past the pane's left edge are clipped away; they
         // must not take clicks there either.
         hits.retain(|(r, _)| r.x >= bar.x);
         self.diff_bar_hits = hits;
         x as f32
+    }
+
+    /// The width of the Unified | Split switch.
+    pub(super) fn split_track_w(&mut self) -> i32 {
+        let (semi, fs) = (self.f.semi, self.pf(11.5));
+        let w: f32 = ["Unified", "Split"].iter().map(|l| self.te.measure(semi, fs, l) + self.pf(14.0)).sum();
+        w as i32 + self.px(2.0) * 3
+    }
+
+    /// The Unified | Split switch, its right edge at `right`: the same in the
+    /// history and in Local Changes. Returns both segments and its left edge.
+    /// `hot` holds their hover ids (unified, split).
+    pub(super) fn paint_split_track(
+        &mut self,
+        cv: &mut Canvas,
+        right: i32,
+        y: i32,
+        h: i32,
+        hot: (Hot, Hot),
+    ) -> (Rect, Rect, i32) {
+        let (ui, semi, fs) = (self.f.ui, self.f.semi, self.pf(11.5));
+        let (w, pad) = (self.split_track_w(), self.px(2.0));
+        let rad = self.pf(metrics().radius_sm);
+        let track = Rect::new(right - w, y, w, h);
+        cv.fill_round(track, rad, BG_INPUT());
+        let base = (y as f32 + h as f32 / 2.0 + self.pf(4.0)).round();
+        let w_s = (self.te.measure(semi, fs, "Split") + self.pf(14.0)) as i32;
+        let r_s = Rect::new(track.right() - pad - w_s, y + pad, w_s, h - pad * 2);
+        let r_u = Rect::new(track.x + pad, y + pad, r_s.x - track.x - pad * 2, h - pad * 2);
+        let split = self.diff_split;
+        for (r, label, on, id) in [(r_u, "Unified", !split, hot.0), (r_s, "Split", split, hot.1)] {
+            let over = self.is_hot(id);
+            if on || over {
+                cv.fill_round(r, (rad - 1.0).max(2.0), if on { BG_CHOSEN() } else { CONTROL_HOVER() });
+            }
+            let font = if on { semi } else { ui };
+            let tw = self.te.measure(font, fs, label);
+            let fg = if on || over { TEXT() } else { TEXT_3() };
+            self.te.draw(cv, font, fs, r.x as f32 + (r.w as f32 - tw) / 2.0, base, label, fg, r.w as f32);
+        }
+        (r_u, r_s, track.x)
     }
 
     pub(super) fn diff_bar_hit_at(&self, x: i32, y: i32) -> Option<usize> {

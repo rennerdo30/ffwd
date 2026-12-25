@@ -1006,7 +1006,7 @@ impl Ui {
 
         // Rail: the composer, then the runs by group.
         let rail = self.agents_rail();
-        cv.fill(rail, BG_SIDEBAR());
+        cv.fill(rail, BG());
         cv.fill(Rect::new(rail.right() - 1, rail.y, 1, rail.h), BORDER_SOFT());
         let rx = rail.x + self.px(16.0);
         let rw = rail.w - self.px(32.0);
@@ -1087,13 +1087,8 @@ impl Ui {
         let sl = "Start";
         let sw = (self.te.measure(semi, self.pf(12.5), sl) + self.pf(40.0)) as i32;
         let sr = Rect::new(fr.right() - sw, by, sw, bh);
-        let hot = self.is_hot(Hot::Agent(hits.len()));
-        let (sbg, sborder, sfg) = match (can, hot) {
-            (false, _) => (BG_INPUT(), BORDER_SOFT(), TEXT_4()),
-            (true, true) => (ACCENT(), ACCENT(), ACCENT_TEXT()),
-            (true, false) => (ACCENT_SOFT_HOVER(), ACCENT_BORDER(), ACCENT_FG()),
-        };
-        cv.round_border(sr, self.pf(6.0), sborder, sbg);
+        let (sbg, sfg) = self.primary_colors(Hot::Agent(hits.len()), can);
+        cv.fill_round(sr, self.pf(6.0), sbg);
         self.te.draw(cv, semi, self.pf(12.5), sr.x as f32 + self.pf(14.0), tb, sl, sfg, sw as f32);
         self.play(cv, sr.right() as f32 - self.pf(15.0), sr.y as f32 + sr.h as f32 / 2.0, sfg);
         hits.push((sr, Hit::Start));
@@ -1637,8 +1632,10 @@ impl Ui {
         let h = Hot::Agent(hit);
         let (border, bg, fg) = match (enabled, primary, danger) {
             (false, _, _) => (BORDER_SOFT(), BG_PANEL(), TEXT_4()),
-            (true, true, _) if self.is_hot(h) => (ACCENT(), ACCENT(), ACCENT_TEXT()),
-            (true, true, _) => (ACCENT_BORDER(), ACCENT_SOFT_HOVER(), ACCENT_FG()),
+            (true, true, _) => {
+                let (bg, fg) = self.primary_colors(h, true);
+                (bg, bg, fg)
+            }
             (true, false, true) if self.is_hot(h) => (DEL(), DEL_BG(), DEL_TEXT()),
             (true, false, true) => (DANGER_BORDER(), BG_PANEL(), DEL()),
             (true, false, false) => {

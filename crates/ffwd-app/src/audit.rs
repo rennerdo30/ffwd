@@ -113,7 +113,7 @@ fn esc(s: &str) -> String {
 /// Checks critical WCAG 2.1 contrast ratios on the currently active theme.
 pub fn check_contrast() -> Vec<ContrastCheck> {
     let p = theme::pal();
-    let pairs: [(&'static str, u32, u32, f64); 14] = [
+    let pairs: [(&'static str, u32, u32, f64); 17] = [
         ("text/bg", p.text, p.bg, 7.0),
         ("text_2/bg", p.text_2, p.bg, 4.5),
         ("text_3/bg", p.text_3, p.bg, 4.5),
@@ -121,6 +121,9 @@ pub fn check_contrast() -> Vec<ContrastCheck> {
         ("text/bg_sidebar", p.text, p.bg_sidebar, 7.0),
         ("text/bg_panel", p.text, p.bg_panel, 7.0),
         ("accent_text/accent", p.accent_text, p.accent, 4.5),
+        ("accent_text/primary", p.accent_text, p.primary, 4.5),
+        ("text_3/bg_sidebar", p.text_3, p.bg_sidebar, 4.5),
+        ("text_2/chip_bg", p.text_2, p.chip_bg, 4.5),
         ("accent_fg/bg", p.accent_fg, p.bg, 4.5),
         ("add_text/add_bg", p.add_text, p.add_bg, 4.5),
         ("del_text/del_bg", p.del_text, p.del_bg, 4.5),

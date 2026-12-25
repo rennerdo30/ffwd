@@ -206,6 +206,22 @@ impl Ui {
         }
     }
 
+    /// Fill and label of a primary button: the one filled control of a view.
+    /// While it cannot be used it is only a quiet label.
+    pub(super) fn primary_colors(&self, h: Hot, enabled: bool) -> (u32, u32) {
+        const LIGHTER: u32 = 36;
+        const DARKER: u32 = 40;
+        if !enabled {
+            (BG_PANEL(), TEXT_4())
+        } else if self.is_pressed(h) {
+            (ffwd_render::mix(PRIMARY(), 0x000000, DARKER), ACCENT_TEXT())
+        } else if self.is_hot(h) {
+            (ffwd_render::mix(PRIMARY(), 0xffffff, LIGHTER), ACCENT_TEXT())
+        } else {
+            (PRIMARY(), ACCENT_TEXT())
+        }
+    }
+
     /// Updates hover after the pointer moved (or the content under it).
     pub(super) fn update_hot(&mut self, x: i32, y: i32) {
         self.pointer_at = Some((x, y));

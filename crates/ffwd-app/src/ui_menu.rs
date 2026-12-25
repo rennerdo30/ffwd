@@ -1650,6 +1650,12 @@ impl Ui {
             let items = self.tab_menu(i);
             return self.open_menu(x, y, items);
         }
+        // The repository's name: its tab's menu, also without a tab strip.
+        let repo = self.top_buttons.iter().find(|b| b.1 == TopAction::Repo).map(|b| b.0);
+        if repo.is_some_and(|r| r.contains(x, y)) && !self.tabs.is_empty() {
+            let items = self.tab_menu(self.cur_tab);
+            return self.open_menu(x, y, items);
+        }
         // Never a menu for something another view covers.
         let history = self.history_shown();
         let b = self.lay.list_body;

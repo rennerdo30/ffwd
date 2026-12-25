@@ -10,43 +10,46 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 ```
 ┌ top bar ──────────────────────────────────────────────────────────────────┐
-│ ▶▶ repo  ⑂ branch      [ Jump to branch, commit or command   Ctrl K ]  Fetch Pull↓ Push↑ AI │
-├ sidebar ──┬ history ───────────────────────────────┬ details ─────────────┤
-│ WORKSPACE │ graph │ refs · subject │ author │ date │ sha │ subject, body  │
-│ BRANCHES  │                                        │ author, date, SHA    │
-│ REMOTES   │  virtualised rows, one per commit      │ FILES (status, +/−)  │
-│ TAGS      │                                        │ diff of the file     │
-│ STASHES   │                                        │                      │
-├───────────┴────────────────────────────────────────┴──────────────────────┤
-│ ● news only: loading, notices, errors (timings with FFWD_TRACE=1)         │
-└───────────────────────────────────────────────────────────────────────────┘
+│ ▶▶ repo ⌄ ⑂ branch     [ Jump to branch, commit or command   Ctrl K ]  Fetch Pull↓ Push↑ AI │
+├ sidebar ──┬ history ──────────────────────────────────────────────────────┤
+│ Changes   │ graph │ ↑ │ subject  refs             │ author │ date │ sha   │
+│ Commits   │  virtualised rows, one per commit                             │
+│ Branches  ├ commit ──────────────────┬ diff ──────────────────────────────┤
+│ Remotes   │ subject; author, date    │ path          Unified │ Split      │
+│ Tags …    │ description              │ the selected file's changes        │
+│ Files Act.│ files (status, +/−)      │                                    │
+└───────────┴──────────────────────────┴────────────────────────────────────┘
 ```
 
 - **The top bar holds one input for everything:** branches, tags, SHAs and commands, with `Ctrl+K`, `Ctrl+P` or `/`. The main actions (Fetch, Pull, Push) stay visible with live ahead/behind counts. The AI button is the single entry point to AI features.
+- **Two surfaces** (FF-68): the chrome (top bar, tabs, sidebar) and the content (lists, details, diffs). Their step in value separates them; inside the content only hairlines do. A new view takes the content surface, headers and gutters included.
+- **One filled button per view:** its primary action (Commit, Start rebase, Continue, Save and mark resolved). It is filled only while it can be used; everything else stays quiet.
 - **The sidebar is the map, not a second list.**
   - Local Changes shows a count badge.
   - The current branch is marked in the accent colour and shows its ahead/behind counts.
   - Remotes, tags, stashes and worktrees are grouped, and long sections end in "N more".
 - **The history list shows:**
   - the graph;
-  - ref chips, outlined: the name in neutral text, the icon in the kind's colour (local green, remote blue, tag amber); HEAD's outline is the accent;
-  - the subject, with a "…" marker when the commit has a body;
-  - the author, a relative date and a short SHA, all in muted text.
+  - the subject, always starting at the same x, with a "…" marker when the commit has a body. What varies per row comes after it, so the eye runs straight down the list;
+  - ref chips after the subject: a quiet fill, the icon in the kind's colour (local green, remote blue, tag amber); HEAD's chip alone is tinted. At most three, then "+n"; long names keep both ends;
+  - ↑ and ↓ (commits to push and to pull) in a column of their own, there only while there are any;
+  - the author, the date ("8 min ago", "yesterday", "27 Nov", the year only when it is another one) and a short SHA, all in muted text. In a narrow list the SHA and then the author give their room to the subject.
   The selected row has a calm fill, and the scroll track marks where the selection is.
 - **The details pane has three layers that arrive at different times.** The header (subject, author, date, SHA, parents) paints in the same frame as the selection, from the history row. The body, the files and the diff fill in behind it. Placeholders are solid, still bars, never spinners.
-  - A commit without a description has no room for one: the author follows the subject.
+  - The order is subject, who and when (with the SHA and the parents), description, files. A commit without a description has no room for one.
+  - The description takes the room the file list can spare. A longer one scrolls with the wheel and shows a thumb: it is never cut off without a way to read it. The file list scrolls too.
   - Hand-wrapped description lines are joined into paragraphs and wrapped to the pane; short lines, list items and indented code keep their lines.
-- **The status bar speaks only when there is news:** history still loading, a notice with its action button, an error. Idle, it is empty. With `FFWD_TRACE=1` it also shows the measured timings, the session type and the last paint.
+- **The status bar speaks only when there is news:** history still loading, a notice with its action button, an error. Idle, it is not there: the sidebar and the content run down to the window's edge. With `FFWD_TRACE=1` it also shows the measured timings, the session type and the last paint.
 
 ## Themes and pane borders (FF-57)
 
-- **Themes:** dark ("graphite and amber") and light ("paper and amber") keep the same roles and contrast steps. Settings → Appearance → Theme: **System** (default; follows the computer's light or dark mode, also when it changes), **Dark**, **Light** (`ui.theme`). The Windows title bar follows.
+- **Themes:** dark ("graphite and amber") and light (white content, light grey chrome) keep the same roles and contrast steps. Settings → Appearance → Theme: **System** (default; follows the computer's light or dark mode, also when it changes), **Dark**, **Light** (`ui.theme`). The Windows title bar follows.
 - **Pane borders move:** sidebar | content, history / details, details header | diff, Local Changes' column | diff, unstaged / staged, lists / commit box, the Files tree and the agents rail. The pointer shows a resize cursor and the border an accent line; drag to move, double click to reset. Sizes are kept in `state.toml` (`ui.split.*`).
 - **The views** (Changes, History, Files, Activity, Reflog, Agents), each with a live figure: changed files (conflicts in red), commits, failures in red, agents running or to review. Settings → Appearance → Views offers them four ways:
-  - **Icon bar** (default): a row of icons under the card; the open view is lit, a dot marks a view that asks for attention, and a line beneath names the open view (or the hovered one) with its figure.
+  - **Icon bar:** a row of icons under the card; the open view is lit, a dot marks a view that asks for attention, and a line beneath names the open view (or the hovered one) with its figure.
   - **Rail:** labelled icons along the sidebar's left edge, counts as badges; the sidebar grows by the rail's width.
   - **Tabs:** the views as tabs over the content, right of the sidebar; counts as badges.
-  - **List:** one row per view under the card, its figure at the right.
+  - **List** (default): Local Changes and All Commits as rows at the top; Files, Activity, Reflog and Agents, by name, in the sidebar's footer.
 - **The sidebar is calm** (FF-59): neutral icons, section titles in sentence case, the current branch in semibold with a check. Ahead, behind and a gone upstream are chips; branches untouched for a month step back. A section's count shows only while it is closed; remotes and folders show no counts.
 - **The sidebar's "here" card** (top): the branch (or the detached commit), its sync as chips (↑ ahead, ↓ behind, in sync, no upstream, upstream gone), the upstream, and changed files or a stopped merge or rebase with its conflicts; a click opens Local Changes. Worktrees show their branch; empty Stashes is hidden and Remotes without a remote offers Add remote….
 
@@ -61,7 +64,8 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 - Sections: Workspace (Local Changes, All Commits), Branches, Remotes, Tags, Stashes, Worktrees. Every section, remote and branch folder (`t3/…`) folds open and closed; the state is remembered.
 - The sidebar keeps **its own selection**: clicking a branch or tag highlights it there and jumps the history to its commit. Choosing a branch in `Ctrl+K` selects it in the sidebar too.
-- The checked-out branch has a check mark; ahead/behind counts sit on the right.
+- The checked-out branch comes first, by its whole name and never inside a folder, with a check mark; ahead/behind counts sit on the right.
+- A folder with one branch in it is one row (`fix/scroll`), and a folder that holds nothing but another folder is one row (`ci/win`) (FF-68).
 - A filter field at the top narrows branches, remotes, tags and stashes (folders open while filtering). Typing while the sidebar has focus starts filtering.
 - Keyboard: `Tab` cycles sidebar → history → files → diff; in the sidebar `↑ ↓`, `←` closes or goes to the parent, `→` opens, `Enter` jumps.
 
@@ -177,7 +181,7 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - The clone opens in a new tab.
 - **New repository:** "Create a new repository…" with a suggested folder. The folder is created when missing; an existing repository there is just opened.
 - **Tab menu** (right click a tab): Close, Close other tabs, Show in Explorer/Finder (or Open the folder), Open in terminal (Windows Terminal, else a console; Terminal on macOS; the desktop's terminal on Linux), Copy path. A middle click closes a tab.
-- **Tab name and colour:** the tab menu has **Rename tab…** (an empty name shows the folder's again) and five colours (red, amber, green, blue, purple; **No colour** removes it). The colour fills the active tab's top bar and draws a thin line on inactive ones. Both are kept with the session by repository path.
+- **Tab name and colour:** the tab menu has **Rename tab…** (an empty name shows the folder's again) and five colours (red, amber, green, blue, purple; **No colour** removes it). The colour shows as a dot at the tab's left. Both are kept with the session by repository path.
 
 ## History list (FF-33)
 
@@ -265,7 +269,7 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 ## Diff viewer (FF-41)
 
-- **Diff bar** of a commit's file: **Unified** or **Side by side** and **Whitespace shown** or **ignored**. The context (3 lines, 10 lines, whole file) is in the **…** menu and on `c`; when it isn't 3 lines, the bar shows it as a chosen segment, and a click goes back to 3 lines. The **…** menu also wraps long lines (unified view; a wrapped line takes several rows, colours and highlights carry over), shows whitespace characters (`·` for a space, `→` for a tab, dimmed) sets the tab width (2, 4 or 8; tabs go to the next stop) and the code text size (10 to 16 pt, for diffs and the file viewer). The choices are remembered (`[diff]` in settings.toml).
+- **Diff bar** of a commit's file: a **Unified** | **Split** switch, the same as in Local Changes, and **Whitespace shown** or **ignored**. The context (3 lines, 10 lines, whole file) is in the **…** menu and on `c`; when it isn't 3 lines, the bar shows it as a chosen segment, and a click goes back to 3 lines. The **…** menu also wraps long lines (unified view; a wrapped line takes several rows, colours and highlights carry over), shows whitespace characters (`·` for a space, `→` for a tab, dimmed) sets the tab width (2, 4 or 8; tabs go to the next stop) and the code text size (10 to 16 pt, for diffs and the file viewer). The choices are remembered (`[diff]` in settings.toml).
   - In the diff, `s` switches the layout, `c` cycles the context and `w` toggles whitespace.
   - Local Changes keeps Git's own patch (3 lines, whitespace shown), so that hunk and line staging always apply exactly.
 - **Syntax colours:** about 25 language families by file extension: keywords, type names, strings, numbers and comments, including block comments across lines. The colours are muted and stay readable on the added and deleted backgrounds.
@@ -351,7 +355,7 @@ The gear in the top bar (or `Ctrl+,`) opens Settings as a page of its own: the w
 
 ## Repository tabs
 
-One tab per repository under the top bar.
+One tab per repository under the top bar, from the second repository on. With one repository there is no tab strip: the top bar names it, a click there opens another, and a right click has the tab menu.
 - Click a tab to switch; × or a middle click closes it; `+` opens another repository.
 - **Open repository** (`Ctrl+O`, `Ctrl+T`, `+` or a click on the repository name): a picker listing recent repositories first, then repositories found next to the open ones (and in `repos.roots` in `settings.toml`, `;`-separated). Typing a folder path opens it directly.
 - Each tab keeps its own history, selection and loaders. Background tabs collect their updates and apply them when shown; saved tabs from the last session load only when first shown.
@@ -405,21 +409,23 @@ Planned M1 keys follow common Git-client conventions (for example `Ctrl+Shift+G`
 ## Visual language
 
 - **Graphite and amber** (FF-30, `crates/ffwd-app/src/theme.rs`).
-  - Neutral, slightly warm greys carry everything: sidebar `#17181B`, list `#1C1D21`, bars `#202125`, panels `#222327`, inputs `#292A2F`.
+  - Neutral greys carry everything. Dark: content `#1B1C1F`, chrome `#232428`, fields `#17181A`. Light: content `#FFFFFF`, chrome `#F4F4F6`.
   - Depth comes from value steps, never from shadows, blur or gradients. That keeps remote sessions cheap and the screen calm.
-- **One accent:** amber `#E8A33E`. It marks only what is active: the current tab, focus, HEAD and the logo. Toolbar buttons have no box at rest; the pointer brings a soft fill.
+- **One accent:** amber `#E8A33E`. It marks only what is active or primary: focus, HEAD, the one filled button and the logo. Toolbar buttons have no box at rest; the pointer brings a soft fill.
   - Graph lanes use ten hues at one muted saturation.
   - The graph column is as wide as the lanes of the rows on screen (at most ten), so a long-lived branch further down does not push every message to the right; when scrolling changes that width, the list repaints instead of copying pixels.
   - Ref chips and diff colours are tinted, never neon.
-- **Text contrast:** four steps.
-  - `#ECEAE6` for primary text.
-  - `#C0BEB8` for secondary text.
-  - `#96948E` for metadata, about 5:1 against the list.
-  - `#706E69` only for placeholders and hints.
+- **Text contrast:** four steps, measured against the content surface (dark theme).
+  - `#D9DBE0` for primary text, 12.3:1.
+  - `#B4B8C0` for secondary text, 8.6:1.
+  - `#9196A0` for metadata, 5.7:1.
+  - `#777C86` only for placeholders and hints, 4.1:1.
+  - Near-white on near-black (15:1 and more) glares and was reported as hurting the eyes twice. To make something stand out, quieten what is around it; do not brighten the text.
 - **Type:** Inter for the UI and Cascadia Mono for SHAs and diffs, falling back to the system fonts.
   - Sizes in the code are design sizes; the type scale (`TYPE_SCALE`, 1.08) applies to all of them.
   - The smallest text on screen is about 12 px.
   - Glyph coverage gets a gamma boost so light text on dark keeps its weight.
+  - Glyphs start at thirds of a pixel (FF-68). Rounded to whole pixels, the gaps between letters are uneven, which no colour can make up for. Coverage stays greyscale: no colour fringes, also over remote desktop.
 - **Feedback everywhere** (`ui_hover.rs`). Every clickable thing answers the pointer in the next frame:
   - rows and list entries get a hover fill;
   - buttons, fields and segments brighten their fill and border, and darken while pressed;

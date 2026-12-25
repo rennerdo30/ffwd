@@ -528,6 +528,9 @@ impl Ui {
     pub(super) fn commit_changes(&mut self) {
         let c = &self.r.changes;
         let staged = self.side_len(Side::Staged);
+        if c.conflicts > 0 {
+            return self.set_notice("Resolve the conflicts first: Git does not commit while there are any.".into());
+        }
         if staged == 0 && !c.amend {
             return self.set_notice("Nothing is staged: stage files first (Space), or tick Amend.".into());
         }
@@ -1162,7 +1165,7 @@ impl Ui {
             let i = side_ix(side);
             let (head, list) = (l.heads[i], l.lists[i]);
             let n_side = self.side_len(side);
-            cv.fill(head, BG_BAR());
+            cv.fill(head, BG());
             cv.fill(Rect::new(head.x, head.bottom() - 1, head.w, 1), BORDER_SOFT());
             let base = (head.y as f32 + head.h as f32 / 2.0 + self.pf(4.5)).round();
             let title = if side == Side::Unstaged { "Unstaged" } else { "Staged" };
@@ -1317,7 +1320,7 @@ impl Ui {
 
     fn paint_commit_box(&mut self, cv: &mut Canvas, r: Rect, hits: &mut Vec<(Rect, CHit)>) {
         let (ui, semi) = (self.f.ui, self.f.semi);
-        cv.fill(r, BG_PANEL());
+        cv.fill(r, BG());
         cv.fill(Rect::new(r.x, r.y, r.w - 1, 1), BORDER_SOFT());
         let pad = self.px(12.0);
         let focus = self.r.changes.focus;
@@ -1504,22 +1507,13 @@ impl Ui {
             None if staged == 1 => "Commit 1 file".to_string(),
             None => format!("Commit {staged} files"),
         };
-        let can = self.r.changes.busy.is_none() && (staged > 0 || amend);
+        let can = self.r.changes.busy.is_none() && self.r.changes.conflicts == 0 && (staged > 0 || amend);
         let kc = "Ctrl ↵";
         let kw = self.te.measure(ui, self.pf(10.5), kc);
         let w = self.te.measure(semi, self.pf(12.5), &label) + kw + self.pf(40.0);
         let cb = Rect::new(r.right() - pad - w as i32, by, w as i32, self.px(30.0));
-        let hot = self.change_hot(hits.len());
-        let (bg, border, fg) = if !can {
-            (BG_INPUT(), BORDER_SOFT(), TEXT_4())
-        } else if self.is_pressed(Hot::Change(hits.len())) {
-            (ACCENT_SOFT(), ACCENT(), ACCENT_FG())
-        } else if hot {
-            (ACCENT(), ACCENT(), ACCENT_TEXT())
-        } else {
-            (ACCENT_SOFT_HOVER(), ACCENT_BORDER(), ACCENT_FG())
-        };
-        cv.round_border(cb, self.pf(6.0), border, bg);
+        let (bg, fg) = self.primary_colors(Hot::Change(hits.len()), can);
+        cv.fill_round(cb, self.pf(6.0), bg);
         self.te.draw(
             cv,
             semi,
@@ -1537,13 +1531,7 @@ impl Ui {
             cb.right() as f32 - kw - self.pf(10.0),
             (cb.y as f32 + self.pf(19.5)).round(),
             kc,
-            if can && hot {
-                ACCENT_TEXT()
-            } else if can {
-                TEXT_3()
-            } else {
-                TEXT_4()
-            },
+            fg,
             kw + 2.0,
         );
         if can {
@@ -1605,7 +1593,6 @@ impl Ui {
         let (ui, semi) = (self.f.ui, self.f.semi);
         cv.fill(r, BG());
         let bar = Rect::new(r.x, r.y, r.w, self.px(32.0));
-        cv.fill(bar, BG_BAR());
         cv.fill(Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), BORDER_SOFT());
         let base = (bar.y as f32 + bar.h as f32 / 2.0 + self.pf(4.5)).round();
         let pad = self.pf(16.0);
@@ -1613,27 +1600,22 @@ impl Ui {
         let sel = self.selected_entry();
         let title = sel.as_ref().map_or_else(String::new, |e| e.path.to_string());
         let focus = self.r.changes.focus == CFocus::Diff;
-        // Unified or split, clickable (FF-35) — calm borderless ghost toggle.
-        let lt = if self.diff_split { "Unified" } else { "Split" };
-        let lw = self.te.measure(semi, self.pf(11.5), lt) + self.pf(14.0);
-        let layout_btn =
-            Rect::new(r.right() - self.px(10.0) - lw as i32, bar.y + self.px(4.0), lw as i32, bar.h - self.px(8.0));
-        let hot = Hot::Change(hits.len());
-        if self.diff_split {
-            cv.fill_round(layout_btn, self.pf(5.0), BG_CHOSEN());
-        } else if self.is_hot(hot) {
-            cv.fill_round(layout_btn, self.pf(5.0), CONTROL_HOVER());
-        }
-        let lc = if self.diff_split || self.is_hot(hot) { TEXT() } else { TEXT_3() };
-        self.te.draw(cv, semi, self.pf(11.5), layout_btn.x as f32 + self.pf(7.0), base, lt, lc, lw);
-        hits.push((layout_btn, CHit::Layout));
+        // Unified or split: the history's switch (FF-35). Only the other
+        // layout is a target.
+        let (y, h) = (bar.y + self.px(4.0), bar.h - self.px(8.0));
+        let id = Hot::Change(hits.len());
+        let none = Hot::Change(usize::MAX);
+        let ids = if self.diff_split { (id, none) } else { (none, id) };
+        let (r_u, r_s, track_x) = self.paint_split_track(cv, r.right() - self.px(16.0), y, h, ids);
+        hits.push((if self.diff_split { r_u } else { r_s }, CHit::Layout));
+        let layout_btn = Rect::new(track_x, y, 0, h);
         // Whitespace toggle: quiet ghost at rest, highlighted when active.
         let ws = self.diff_opts.ignore_whitespace;
-        let wt = if ws { "WS ignored" } else { "Ignore WS" };
+        let wt = if ws { "Whitespace ignored" } else { "Ignore whitespace" };
         let ww = self.te.measure(semi, self.pf(11.5), wt) + self.pf(14.0);
         let ws_btn = Rect::new(layout_btn.x - self.px(4.0) - ww as i32, layout_btn.y, ww as i32, layout_btn.h);
         let mut left = layout_btn.x as f32;
-        if ws_btn.x > r.x + self.px(140.0) {
+        if ws_btn.x > r.x + self.px(180.0) {
             let hot = Hot::Change(hits.len());
             if ws {
                 cv.fill_round(ws_btn, self.pf(5.0), BG_CHOSEN());
@@ -1731,7 +1713,7 @@ impl Ui {
             let b = Rect::new(r.right() - self.px(16.0) - w as i32, r.y + self.px(4.0), w as i32, self.px(24.0));
             let hot = Hot::Change(hits.len() + buttons.len());
             // Over the bar's hint text.
-            cv.fill(Rect::new(b.x - self.px(10.0), r.y, r.right() - b.x + self.px(10.0), self.px(31.0)), BG_BAR());
+            cv.fill(Rect::new(b.x - self.px(10.0), r.y, r.right() - b.x + self.px(10.0), self.px(31.0)), BG());
             let (bg, border) =
                 if self.is_hot(hot) { (ACCENT(), ACCENT()) } else { (ACCENT_SOFT_HOVER(), ACCENT_BORDER()) };
             cv.round_border(b, self.pf(6.0), border, bg);

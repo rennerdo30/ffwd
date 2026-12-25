@@ -391,7 +391,7 @@ impl Ui {
         let Some(kind) = self.r.changes.in_progress else { return };
         let (ui, semi) = (self.f.ui, self.f.semi);
         let conflicts = self.r.changes.conflicts;
-        cv.fill(r, BG_PANEL());
+        cv.fill(r, BG());
         cv.fill(Rect::new(r.x, r.y, self.px(3.0).max(2), r.h), if conflicts > 0 { DEL() } else { MOD() });
         cv.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), BORDER_SOFT());
         // Two rows: the state on top, the buttons below, right-aligned.
@@ -420,9 +420,10 @@ impl Ui {
             // Continue is the primary action, Abort the dangerous one; the
             // all-files choices are plain buttons (they ask first anyway).
             let (bg, border, fg) = match (enabled, hit, hot) {
-                (false, _, _) => (BG_PANEL(), BORDER_SOFT(), TEXT_4()),
-                (true, KHit::Continue, true) => (ACCENT(), ACCENT(), ACCENT_TEXT()),
-                (true, KHit::Continue, false) => (ACCENT_SOFT_HOVER(), ACCENT_BORDER(), ACCENT_FG()),
+                (_, KHit::Continue, _) | (false, ..) => {
+                    let (bg, fg) = self.primary_colors(Hot::Change(hits.len()), enabled);
+                    (bg, bg, fg)
+                }
                 (true, KHit::Abort, true) => (DEL_BG(), DEL(), DEL_TEXT()),
                 (true, KHit::Abort, false) => (BG_PANEL(), DANGER_BORDER(), DEL()),
                 (true, _, true) => (CONTROL_HOVER(), BORDER_HOVER(), TEXT()),
@@ -467,7 +468,6 @@ impl Ui {
         let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
         cv.fill(r, BG());
         let bar = Rect::new(r.x, r.y, r.w, self.px(32.0));
-        cv.fill(bar, BG_BAR());
         cv.fill(Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), BORDER_SOFT());
         let base = (bar.y as f32 + bar.h as f32 / 2.0 + self.pf(4.5)).round();
         let Some(v) = self.r.changes.conflict.take() else {
@@ -499,8 +499,10 @@ impl Ui {
                 TEXT_4()
             } else {
                 let (bg, border, fg) = match (primary, hot) {
-                    (true, true) => (ACCENT(), ACCENT(), ACCENT_TEXT()),
-                    (true, false) => (ACCENT_SOFT_HOVER(), ACCENT_BORDER(), ACCENT_FG()),
+                    (true, _) => {
+                        let (bg, fg) = self.primary_colors(Hot::Change(hits.len()), true);
+                        (bg, bg, fg)
+                    }
                     (false, true) => (CONTROL_HOVER(), BORDER_HOVER(), TEXT()),
                     (false, false) => (BG_PANEL(), BORDER_SOFT(), TEXT_2()),
                 };
@@ -563,7 +565,7 @@ impl Ui {
                     );
                 }
                 Row::Gap(n) => {
-                    cv.fill(rr, BG_SIDEBAR());
+                    cv.fill(rr, BG_PANEL());
                     let t = format!("… {n} unchanged lines");
                     self.te.draw(cv, ui, self.pf(11.5), tx, lb, &t, TEXT_3(), body.w as f32);
                 }

@@ -44,6 +44,7 @@ fn oid(n: u8) -> Oid {
 /// Populates `ui` (tab 1) with a rich synthetic repository in memory.
 pub fn populate(ui: &mut Ui) {
     let now = 1_795_780_000i64;
+    ui.clock = Some(now);
     let c = |n: u8, parents: &[u8], author: &str, mins_ago: i64, subject: &str, has_body: bool| Commit {
         id: oid(n),
         parents: parents.iter().map(|&p| oid(p)).collect(),
@@ -670,7 +671,15 @@ pub fn paint_sheet(ui: &mut Ui, cv: &mut ffwd_render::Canvas) {
     );
     y += px(24.0);
     let btn_rows = [
-        ("Primary", p.accent_soft, p.accent_border, p.accent_fg, p.accent_soft_hover, p.accent, p.accent_text),
+        (
+            "Primary",
+            p.primary,
+            p.primary,
+            p.accent_text,
+            ffwd_render::mix(p.primary, 0xffffff, 36),
+            ffwd_render::mix(p.primary, 0x000000, 40),
+            p.accent_text,
+        ),
         ("Secondary", p.bg_input, p.border, p.text, p.control_hover, p.bg_press, p.text),
         ("Ghost", p.bg, p.bg, p.text_2, p.bg_hover, p.bg_press, p.text),
         ("Danger", p.del_bg, p.danger_border, p.del_text, p.close_hover, p.close_press, p.del_text),
