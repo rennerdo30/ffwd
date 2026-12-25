@@ -370,6 +370,9 @@ impl Ui {
             Err(e) => self.r.changes.error = Some(format!("Could not read the working tree: {e}")),
         }
         self.changes_dirty_all();
+        // The sidebar's status line counts the conflicts.
+        let here = self.side_here_rect();
+        self.damage.rects.push(here);
     }
 
     pub(super) fn on_changes_diff(&mut self, seq: u64, r: Result<Box<FileDiff>, String>) {
@@ -794,12 +797,29 @@ impl Ui {
             *t = c.sel + 1 - fit;
         }
         self.request_change_diff();
+        // The lists, and the diff: its title and buttons name this file.
         self.changes_dirty();
+        self.changes_diff_dirty();
+    }
+
+    fn changes_diff_dirty(&mut self) {
+        let r = self.changes_layout().diff;
+        self.damage.rects.push(r);
     }
 
     /// Keys while the view is shown. Returns false for keys it leaves to
     /// the rest of the UI.
     pub(super) fn changes_key(&mut self, k: Key) -> bool {
+        let in_diff = self.r.changes.focus == CFocus::Diff;
+        let used = self.changes_key_inner(k);
+        if in_diff != (self.r.changes.focus == CFocus::Diff) {
+            // The diff's title and line cursor show the focus.
+            self.changes_diff_dirty();
+        }
+        used
+    }
+
+    fn changes_key_inner(&mut self, k: Key) -> bool {
         if self.ai_key(k) {
             return true;
         }
@@ -1047,6 +1067,7 @@ impl Ui {
             return true;
         }
         let hit = self.r.changes.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1);
+        let in_diff = self.r.changes.focus == CFocus::Diff;
         match hit {
             Some(CHit::Row(side, i)) => {
                 if self.r.changes.side == side && self.r.changes.sel == i && self.double_click_on(x, y) {
@@ -1111,6 +1132,9 @@ impl Ui {
             None => {}
         }
         self.changes_dirty();
+        if in_diff != (self.r.changes.focus == CFocus::Diff) {
+            self.changes_diff_dirty();
+        }
         true
     }
 

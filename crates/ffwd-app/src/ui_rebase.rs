@@ -17,7 +17,7 @@ pub struct Plan {
     top: usize,
     /// Editing the selected commit's message.
     pub editing: Option<TextField>,
-    hits: Vec<(Rect, RHit)>,
+    pub(super) hits: Vec<(Rect, RHit)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

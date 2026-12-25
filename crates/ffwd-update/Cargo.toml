@@ -11,8 +11,8 @@ publish.workspace = true
 include = ["src/**/*.rs", "LICENSE"]
 
 [dependencies]
-serde_json = "1.0.154"
-sha2 = "0.11.1"
+serde_json = "1.0.157"
+sha2 = "0.11.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }

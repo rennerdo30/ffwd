@@ -6,7 +6,7 @@ cargo run --release -- path/to/repo --snapshot shot.png   # offscreen render, no
 FFWD_TRACE=1 cargo run --release -- path/to/repo           # startup and present marks
 ```
 
-The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0, the stable release from 2026-11-12). `rustup` installs it automatically.
+The toolchain is pinned in `rust-toolchain.toml` (Rust 1.101.0, the stable release from 2026-12-24). `rustup` installs it automatically.
 
 ## Fastest iteration
 

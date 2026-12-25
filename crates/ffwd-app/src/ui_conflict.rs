@@ -541,7 +541,9 @@ impl Ui {
         for (j, row) in rows.iter().enumerate().skip(top).take(fit + 1) {
             let y = body.y + (j - top) as i32 * lh;
             let rr = Rect::new(body.x, y, body.w, lh);
-            if clip.intersect(rr).is_empty() {
+            // Headers are painted also outside the repainted part: their
+            // buttons are click targets (FF-70).
+            if !matches!(row, Row::Head(_)) && clip.intersect(rr).is_empty() {
                 continue;
             }
             let lb = (y as f32 + lh as f32 / 2.0 + self.pf(4.0)).round();

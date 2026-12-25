@@ -361,6 +361,32 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// What a run of text returns places the controls after it, so it must
+    /// not change when only a part of the canvas is repainted.
+    #[test]
+    fn text_ends_at_the_same_place_under_any_clip() {
+        const FONTS: [&str; 4] = [
+            r"C:\Windows\Fonts\segoeui.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ];
+        let mut te = TextEngine::new();
+        let Some(f) = te.load_first(&FONTS) else { return };
+        let (w, h) = (300usize, 40usize);
+        let mut px = vec![0u32; w * h];
+        let mut c = Canvas::new(&mut px, w, h);
+        let text = "crates/ffwd-render/src/text.rs";
+        for max_w in [280.0, 90.0] {
+            let all = te.draw(&mut c, f, 14.0, 10.0, 25.0, text, 0xffffff, max_w);
+            for clip in [Rect::new(0, 0, 4, 40), Rect::new(30, 0, 20, 40), Rect::new(0, 38, 300, 2)] {
+                let old = c.set_clip(clip);
+                assert_eq!(te.draw(&mut c, f, 14.0, 10.0, 25.0, text, 0xffffff, max_w), all, "{clip:?}");
+                c.set_clip(old);
+            }
+        }
+    }
+
     #[test]
     fn primitives_respect_clip() {
         let mut px = vec![0u32; 16 * 16];

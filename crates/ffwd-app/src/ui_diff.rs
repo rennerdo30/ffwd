@@ -206,12 +206,15 @@ impl Ui {
         for (k, &(l, r)) in rows.iter().enumerate().skip(top).take(fit) {
             let y = body.y + (k - top) as i32 * lh;
             let row = Rect::new(body.x, y, body.w, lh);
-            if clip.intersect(row).is_empty() {
+            // Hunk rows count (and give their button) also outside the
+            // repainted part: clicks stage by that number (FF-70).
+            let is_hunk = l.is_some_and(|i| diff.lines[i].kind == LineKind::Hunk);
+            if !is_hunk && clip.intersect(row).is_empty() {
                 continue;
             }
             let lb = (y as f32 + lh as f32 / 2.0 + self.code_px(4.0)).round();
             if let Some(i) = l
-                && diff.lines[i].kind == LineKind::Hunk
+                && is_hunk
             {
                 cv.fill(row, HUNK_BG());
                 hunk += 1;

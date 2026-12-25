@@ -11,7 +11,7 @@ pub struct Reflog {
     pub entries: Option<Result<Vec<Entry>, String>>,
     pub sel: usize,
     top: usize,
-    hits: Vec<(Rect, usize)>,
+    pub(super) hits: Vec<(Rect, usize)>,
 }
 
 impl Ui {

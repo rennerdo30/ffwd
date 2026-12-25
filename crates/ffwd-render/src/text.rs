@@ -106,7 +106,8 @@ impl TextEngine {
     }
 
     /// Draws `text` with its baseline at `y`, clipped to `max_w` pixels
-    /// (an ellipsis replaces the overflow). Returns the end x.
+    /// (an ellipsis replaces the overflow). Returns the end x, which is the
+    /// same whatever the canvas' clip lets through.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -169,8 +170,12 @@ impl TextEngine {
             let g = self.glyph(f, size, c);
             let gx = pen.round() as i32 + g.xmin;
             let gy = y as i32 - g.h as i32 - g.ymin;
-            if gx > clip.right() {
-                break;
+            // Glyphs outside the clip draw nothing but still move the pen:
+            // the end returned must not depend on what is being repainted.
+            let glyph = Rect::new(gx, gy, g.w as i32, g.h as i32);
+            if glyph.intersect(clip).is_empty() {
+                pen += g.advance;
+                continue;
             }
             for row in 0..g.h {
                 let py = gy + row as i32;

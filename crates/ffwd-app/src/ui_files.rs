@@ -59,7 +59,7 @@ pub struct Files {
     ctop: usize,
     pub seq: u64,
     pub error: Option<String>,
-    hits: Vec<(Rect, FHit)>,
+    pub(super) hits: Vec<(Rect, FHit)>,
 }
 
 impl Default for Files {
@@ -513,6 +513,10 @@ impl Ui {
                 Key::PageUp => f.ctop = f.ctop.saturating_sub(page),
                 Key::PageDown => f.ctop += page,
                 Key::Home => f.ctop = 0,
+                Key::End => {
+                    let n = f.content.as_ref().map_or(0, |c| c.content.lines.len());
+                    f.ctop = n.saturating_sub(page);
+                }
                 _ => return false,
             },
         }
