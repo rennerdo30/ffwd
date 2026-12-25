@@ -387,6 +387,36 @@ mod tests {
         }
     }
 
+    /// The same word drawn a third of a pixel further right carries the same
+    /// ink, moved: the letters sit where the font wants them, not on the
+    /// nearest whole pixel.
+    #[test]
+    fn letters_move_by_thirds_of_a_pixel() {
+        const FONTS: [&str; 3] = [
+            r"C:\Windows\Fonts\segoeui.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ];
+        let mut te = TextEngine::new();
+        let Some(f) = te.load_first(&FONTS) else { return };
+        let (w, h) = (40usize, 30usize);
+        // The centre of the ink of an "l" drawn at `x`.
+        let mut centre = |x: f32| -> f32 {
+            let mut px = vec![0u32; w * h];
+            te.draw(&mut Canvas::new(&mut px, w, h), f, 15.0, x, 22.0, "l", 0xffffff, 30.0);
+            let (mut sum, mut at) = (0.0, 0.0);
+            for (i, p) in px.iter().enumerate() {
+                let v = (p & 0xff) as f32;
+                sum += v;
+                at += v * (i % w) as f32;
+            }
+            at / sum
+        };
+        let (a, b, c) = (centre(10.0), centre(10.34), centre(11.0));
+        assert!((c - a - 1.0).abs() < 0.01, "a whole pixel: {a} {c}");
+        assert!(b - a > 0.15 && b - a < 0.55, "a third of a pixel: {a} {b}");
+    }
+
     #[test]
     fn primitives_respect_clip() {
         let mut px = vec![0u32; 16 * 16];

@@ -1,6 +1,10 @@
-//! Text: fontdue rasterisation with a coverage cache per (font, size, char).
-//! Glyphs blend onto whatever is already in the canvas, so one cached
-//! bitmap serves every background colour.
+//! Text: fontdue rasterisation with a coverage cache per (font, size, char,
+//! sub-pixel position). Glyphs blend onto whatever is already in the canvas,
+//! so one cached bitmap serves every background colour.
+//!
+//! Glyphs start at thirds of a pixel. Rounding each one to a whole pixel
+//! makes the gaps between letters uneven, which is tiring to read; the
+//! coverage stays greyscale, so nothing gets colour fringes.
 
 use crate::{Canvas, Rect};
 use std::collections::HashMap;
@@ -13,13 +17,35 @@ struct Glyph {
     ymin: i32,
     w: usize,
     h: usize,
-    advance: f32,
     cov: Vec<u8>,
+}
+
+/// Horizontal starting points per pixel (fontdue rasterises three samples
+/// per pixel, so a third is exact).
+const PHASES: i32 = 3;
+
+/// Averages the three samples each pixel covers when the glyph starts
+/// `phase` thirds of a pixel to the right. One column wider than the glyph.
+fn shift_coverage(samples: &[u8], w: usize, h: usize, phase: usize) -> Vec<u8> {
+    let n = PHASES as usize;
+    let (row_in, row_out) = (w * n, w + 1);
+    let mut out = vec![0u8; row_out * h];
+    for y in 0..h {
+        let src = &samples[y * row_in..(y + 1) * row_in];
+        for (x, o) in out[y * row_out..(y + 1) * row_out].iter_mut().enumerate() {
+            let sum: u32 =
+                (0..n).filter_map(|k| (x * n + k).checked_sub(phase).and_then(|i| src.get(i))).map(|&v| v as u32).sum();
+            *o = (sum / PHASES as u32) as u8;
+        }
+    }
+    out
 }
 
 pub struct TextEngine {
     fonts: Vec<fontdue::Font>,
-    cache: HashMap<(u8, u32, char), Glyph>,
+    cache: HashMap<(u8, u32, char, u8), Glyph>,
+    /// Advance widths, apart from the bitmaps: measuring rasterises nothing.
+    advances: HashMap<(u8, u32, char), f32>,
     /// Coverage lookup: a boost so light text on dark backgrounds keeps
     /// its weight with linear blending (unboosted, it looks thin and grey).
     lut: [u8; 256],
@@ -41,7 +67,14 @@ impl TextEngine {
         for (i, v) in lut.iter_mut().enumerate() {
             *v = ((i as f32 / 255.0).powf(0.74) * 255.0).round() as u8;
         }
-        TextEngine { fonts: Vec::new(), cache: HashMap::new(), lut, boost: 1.0, ellipsis_count: 0 }
+        TextEngine {
+            fonts: Vec::new(),
+            cache: HashMap::new(),
+            advances: HashMap::new(),
+            lut,
+            boost: 1.0,
+            ellipsis_count: 0,
+        }
     }
 
     pub fn ellipsis_count(&self) -> usize {
@@ -56,6 +89,7 @@ impl TextEngine {
     pub fn set_size_boost(&mut self, boost: f32) {
         self.boost = boost.clamp(0.5, 2.0);
         self.cache.clear();
+        self.advances.clear();
     }
 
     /// Loads the first readable font among `paths`. Returns `None` when
@@ -85,15 +119,24 @@ impl TextEngine {
         FontId((self.fonts.len() - 1) as u8)
     }
 
-    fn glyph(&mut self, f: FontId, size: f32, c: char) -> &Glyph {
-        let size = size * self.boost;
-        let key = (f.0, (size * 64.0) as u32, c);
+    /// `size` is in final pixels (the boost applied).
+    fn glyph(&mut self, f: FontId, size: f32, c: char, phase: u8) -> &Glyph {
+        let key = (f.0, (size * 64.0) as u32, c, phase);
         let fonts = &self.fonts;
         self.cache.entry(key).or_insert_with(|| {
-            let font = &fonts[f.0 as usize];
-            let (m, cov) = font.rasterize(c, size);
-            Glyph { xmin: m.xmin, ymin: m.ymin, w: m.width, h: m.height, advance: m.advance_width, cov }
+            let (m, samples) = fonts[f.0 as usize].rasterize_subpixel(c, size);
+            let cov = shift_coverage(&samples, m.width, m.height, phase as usize);
+            Glyph { xmin: m.xmin, ymin: m.ymin, w: m.width + 1, h: m.height, cov }
         })
+    }
+
+    fn advance(&mut self, f: FontId, size: f32, c: char) -> f32 {
+        let size = size * self.boost;
+        let fonts = &self.fonts;
+        *self
+            .advances
+            .entry((f.0, (size * 64.0) as u32, c))
+            .or_insert_with(|| fonts[f.0 as usize].metrics(c, size).advance_width)
     }
 
     pub fn ascent(&self, f: FontId, size: f32) -> f32 {
@@ -102,7 +145,7 @@ impl TextEngine {
     }
 
     pub fn measure(&mut self, f: FontId, size: f32, text: &str) -> f32 {
-        text.chars().map(|c| self.glyph(f, size, map_char(c)).advance).sum()
+        text.chars().map(|c| self.advance(f, size, map_char(c))).sum()
     }
 
     /// Draws `text` with its baseline at `y`, clipped to `max_w` pixels
@@ -125,7 +168,7 @@ impl TextEngine {
             return self.draw_run(cv, f, size, x, y, text.chars(), color);
         }
         self.ellipsis_count += 1;
-        let ell = self.glyph(f, size, '…').advance;
+        let ell = self.advance(f, size, '…');
         let budget = max_w - ell;
         if budget <= 0.0 {
             return x;
@@ -133,7 +176,7 @@ impl TextEngine {
         let mut w = 0.0;
         let mut n = 0;
         for c in text.chars() {
-            let a = self.glyph(f, size, map_char(c)).advance;
+            let a = self.advance(f, size, map_char(c));
             if w + a > budget {
                 break;
             }
@@ -164,17 +207,19 @@ impl TextEngine {
     ) -> f32 {
         let mut pen = x;
         let clip = cv.clip();
+        let px = size * self.boost;
         for c in chars {
             let c = map_char(c);
+            let advance = self.advance(f, size, c);
+            let at = (pen * PHASES as f32).round() as i32;
+            pen += advance;
             let lut = self.lut;
-            let g = self.glyph(f, size, c);
-            let gx = pen.round() as i32 + g.xmin;
+            let g = self.glyph(f, px, c, at.rem_euclid(PHASES) as u8);
+            let gx = at.div_euclid(PHASES) + g.xmin;
             let gy = y as i32 - g.h as i32 - g.ymin;
             // Glyphs outside the clip draw nothing but still move the pen:
             // the end returned must not depend on what is being repainted.
-            let glyph = Rect::new(gx, gy, g.w as i32, g.h as i32);
-            if glyph.intersect(clip).is_empty() {
-                pen += g.advance;
+            if Rect::new(gx, gy, g.w as i32, g.h as i32).intersect(clip).is_empty() {
                 continue;
             }
             for row in 0..g.h {
@@ -186,7 +231,6 @@ impl TextEngine {
                     }
                 }
             }
-            pen += g.advance;
         }
         pen
     }
