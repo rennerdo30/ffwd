@@ -8513,9 +8513,10 @@ pub(crate) mod tests {
         let y = r.y + ui.px(32.0) + i as i32 * ui.px(20.0) + ui.px(10.0);
         let x = r.x + r.w / 2;
         let labels: Vec<String> = ui.diff_line_menu(x, y).unwrap().into_iter().map(|m| m.label).collect();
-        assert_eq!(labels, ["Open in editor at line 4", "Copy line"]);
+        // The line's own actions, then its hunk's.
+        assert_eq!(labels, ["Open in editor at line 4", "Copy line", "", "Stage this hunk", "Discard this hunk…"]);
         ui.right_click(x, y);
-        assert!(ui.menu.as_ref().is_some_and(|m| m.items.len() == 2), "the menu opens");
+        assert!(ui.menu.as_ref().is_some_and(|m| m.items.len() == labels.len()), "the menu opens");
         ui.close_menu();
         // The diff's bar is no line.
         assert!(ui.diff_line_menu(x, r.y + 4).is_none());
