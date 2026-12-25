@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "ffwd"
-version = "0.2.0-beta.13"
+version = "0.2.0-beta.14"
 dependencies = [
  "ffwd-agent",
  "ffwd-ai",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "ffwd-agent"
-version = "0.2.0-beta.13"
+version = "0.2.0-beta.14"
 dependencies = [
  "ffwd-core",
  "windows-sys 0.101.0",
@@ -467,14 +467,14 @@ dependencies = [
 
 [[package]]
 name = "ffwd-ai"
-version = "0.2.0-beta.13"
+version = "0.2.0-beta.14"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "ffwd-core"
-version = "0.2.0-beta.13"
+version = "0.2.0-beta.14"
 dependencies = [
  "serde_json",
  "windows-sys 0.101.0",
@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "ffwd-update"
-version = "0.2.0-beta.13"
+version = "0.2.0-beta.14"
 dependencies = [
  "serde_json",
  "sha2",
