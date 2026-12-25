@@ -450,14 +450,8 @@ impl Ui {
             let h = Hot::Rebase(hits.len());
             if primary {
                 let enabled = problem.is_none();
-                let (bg, border, c) = if !enabled {
-                    (BG_INPUT(), BORDER_SOFT(), TEXT_4())
-                } else if self.is_hot(h) {
-                    (ACCENT(), ACCENT(), ACCENT_TEXT())
-                } else {
-                    (ACCENT_SOFT_HOVER(), ACCENT_BORDER(), ACCENT_FG())
-                };
-                cv.round_border(r, self.pf(6.0), border, bg);
+                let (bg, c) = self.primary_colors(h, enabled);
+                cv.fill_round(r, self.pf(6.0), bg);
                 self.te.draw(
                     cv,
                     semi,

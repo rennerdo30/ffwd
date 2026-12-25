@@ -44,6 +44,7 @@ fn oid(n: u8) -> Oid {
 /// Populates `ui` (tab 1) with a rich synthetic repository in memory.
 pub fn populate(ui: &mut Ui) {
     let now = 1_795_780_000i64;
+    ui.clock = Some(now);
     let c = |n: u8, parents: &[u8], author: &str, mins_ago: i64, subject: &str, has_body: bool| Commit {
         id: oid(n),
         parents: parents.iter().map(|&p| oid(p)).collect(),

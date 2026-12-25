@@ -146,6 +146,33 @@ pub enum Key {
     CtrlEnter,
 }
 
+/// The commit header's side padding and the description's line height.
+const DETAILS_PAD: f32 = 18.0;
+const BODY_LINE: f32 = 18.0;
+
+/// The commit header laid out (offsets from the pane's top).
+#[derive(Default)]
+struct DetailsHead {
+    subject: Vec<String>,
+    /// The middle of the author block.
+    author_y: f32,
+    body: Vec<String>,
+    body_y: f32,
+    /// Description lines shown at once.
+    fit: usize,
+    h: i32,
+}
+
+/// A ref label in a history row, measured before it is drawn.
+struct Chip {
+    label: String,
+    /// None: "+3", how many more refs there are.
+    glyph: Option<Glyph>,
+    color: u32,
+    head: bool,
+    w: f32,
+}
+
 /// A diff strip held down: moving the pointer scrolls that diff.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StripDrag {
@@ -450,6 +477,8 @@ pub struct RepoState {
     cache: HashMap<Oid, Box<Details>>,
     pub sel_file: usize,
     file_top: usize,
+    /// First line shown of a long description.
+    body_top: usize,
     pub diff: Option<Box<FileDiff>>,
     /// The selected image file's old and new version, for diff `seq`.
     #[allow(clippy::type_complexity)]
@@ -682,7 +711,11 @@ pub struct Ui {
     compare_btns: [Rect; 2],
     /// Extra height of the details header for a commit message longer
     /// than fits by default (up to five body lines; FF-57).
-    details_extra: i32,
+    details_head_h: i32,
+    /// Where the description scrolls, and the lines it can scroll by.
+    body_area: (Rect, usize),
+    /// The demo's fixed "now", so its pictures never change with the date.
+    pub clock: Option<i64>,
     /// The history header's Find button (FF-57).
     head_find_rect: Rect,
     /// The status bar's action for the notice (Install update, Discard,
@@ -897,7 +930,9 @@ impl Ui {
             strip_drag: None,
             scope_rect: Rect::default(),
             compare_btns: [Rect::default(); 2],
-            details_extra: 0,
+            details_head_h: 0,
+            body_area: (Rect::default(), 0),
+            clock: None,
             head_find_rect: Rect::default(),
             notice_act: None,
             notice_btn: Rect::default(),
@@ -1489,7 +1524,7 @@ impl Ui {
         let (wi, hi) = (w as i32, h as i32);
         let bar_h = self.px(m.top_bar_h);
         // Repository tabs under the top bar.
-        let tabs_h = self.px(m.tab_bar_h);
+        let tabs_h = if self.tab_strip() { self.px(m.tab_bar_h) } else { 0 };
         let top_h = bar_h + tabs_h;
         let status_h = self.px(m.status_bar_h);
         // The rail (sidebar style Rail) comes on top of the panel's width.
@@ -1569,7 +1604,7 @@ impl Ui {
         };
         self.r.top = self.r.top.min(self.max_top());
         // The message wraps differently at the new width.
-        self.details_extra = self.details_extra_for();
+        self.details_head_h = self.details_head().h;
         self.damage.full = true;
     }
 
@@ -1909,7 +1944,7 @@ impl Ui {
         self.side_here_hot = false;
         self.side_view_hot = None;
         self.focus = Focus::List;
-        self.update_details_extra();
+        self.update_details_head();
         self.damage.full = true;
     }
 
@@ -1976,7 +2011,7 @@ impl Ui {
     /// Snapshots: apply `ui.theme` after changing it.
     pub fn apply_theme_now(&mut self) {
         self.apply_theme();
-        self.update_details_extra();
+        self.update_details_head();
     }
 
     /// The window says whether the system uses light mode.
@@ -1992,6 +2027,7 @@ impl Ui {
         self.layout = l;
         self.settings.set_string("ui.layout", l.as_setting());
         self.r.file_top = 0;
+        self.r.body_top = 0;
         self.resize(self.w, self.h, self.dpi_scale);
     }
 
@@ -2103,6 +2139,7 @@ impl Ui {
         self.r.diff_top = 0;
         self.r.sel_file = 0;
         self.r.file_top = 0;
+        self.r.body_top = 0;
         let id = self.r.commits[row].id;
         self.r.compare = None;
         // Same-frame answer: cached details show at once; otherwise the
@@ -2112,7 +2149,7 @@ impl Ui {
             self.show_first_file();
             self.request_diff();
         } else {
-            self.update_details_extra();
+            self.update_details_head();
             self.request_details();
         }
         // The scroll track carries the selection marker.
@@ -2122,7 +2159,7 @@ impl Ui {
     /// Selects the commit's first file, or the first that matched the
     /// search (FF-34), and scrolls the file list to it.
     fn show_first_file(&mut self) {
-        self.update_details_extra();
+        self.update_details_head();
         let i = self.first_file();
         self.r.sel_file = i;
         self.r.file_top = (i + 1).saturating_sub(self.file_rows_visible().max(1));
@@ -2508,6 +2545,20 @@ impl Ui {
             self.set_top((self.r.top as i64 + n).max(0) as usize);
         } else if self.diff_rect().contains(x, y) {
             self.scroll_diff(n);
+        } else if self.body_area.0.contains(x, y) {
+            let top = (self.r.body_top as i64 + n).clamp(0, self.body_area.1 as i64) as usize;
+            if top != self.r.body_top {
+                self.r.body_top = top;
+                self.damage.rects.push(self.lay.info);
+            }
+        } else if self.files_rect().contains(x, y) {
+            let files = self.r.details.as_ref().map_or(0, |d| d.files.len());
+            let last = files.saturating_sub(self.file_rows_visible());
+            let top = (self.r.file_top as i64 + n).clamp(0, last as i64) as usize;
+            if top != self.r.file_top {
+                self.r.file_top = top;
+                self.damage.rects.push(self.lay.info);
+            }
         }
         // The content moved under a resting pointer.
         self.refresh_hot();
@@ -3327,7 +3378,11 @@ impl Ui {
 
     pub fn paint(&mut self, cv: &mut Canvas, force_full: bool) -> Painted {
         let t = std::time::Instant::now();
-        self.now = now_secs();
+        self.now = self.clock.unwrap_or_else(now_secs);
+        if self.tab_strip() == self.lay.tabs.is_empty() {
+            // The second repository opened, or the last but one closed.
+            self.resize(self.w, self.h, self.dpi_scale);
+        }
         let mut dmg = std::mem::take(&mut self.damage);
         let mut copy = None;
         let mut rects = Vec::new();
@@ -3505,6 +3560,10 @@ impl Ui {
             self.draw_top_mark(cv, mark);
         }
         x = self.te.draw(cv, semi, self.pf(14.0), x, base, &self.r.repo_name.clone(), TEXT(), self.pf(210.0));
+        let (kx, ks) = (x + self.pf(8.0), self.pf(2.8));
+        let arrow = [(kx - ks, cy - ks / 2.0), (kx, cy + ks / 2.0), (kx + ks, cy - ks / 2.0)];
+        cv.stroke(&arrow, self.pf(1.2), TEXT_3());
+        x += self.pf(12.0);
         // Clicking the name (or the mark) opens another repository.
         let name_r =
             Rect::new(mark.x, (cy - self.pf(14.0)) as i32, (x - mark.x as f32) as i32 + self.px(4.0), self.px(28.0));
@@ -3606,7 +3665,7 @@ impl Ui {
         } else if self.is_hot(Hot::Search) {
             cv.round_border(search, srad, BORDER_HOVER(), BG_INPUT());
         } else {
-            cv.round_border(search, srad, BORDER(), BG_INPUT());
+            cv.fill_round(search, srad, BG_INPUT());
         }
         controls.push((search.x, search.right()));
         self.search_rect = search;
@@ -3644,6 +3703,12 @@ impl Ui {
         self.paint_caption(cv);
     }
 
+    /// The tab strip shows from the second repository on: for one, the top
+    /// bar already names it (its name opens another, a right click its menu).
+    fn tab_strip(&self) -> bool {
+        self.tabs.len() > 1
+    }
+
     /// Tab rectangles and the "+" button, left to right, sharing the row.
     fn tab_rects(&self) -> (Vec<Rect>, Rect) {
         let r = self.lay.tabs;
@@ -3658,7 +3723,7 @@ impl Ui {
 
     fn tab_close_rect(&self, t: Rect) -> Rect {
         let s = self.px(22.0);
-        Rect::new(t.right() - s - self.px(6.0), t.y + (t.h - s) / 2, s, s)
+        Rect::new(t.right() - s - self.px(6.0), t.y + (t.h - self.px(3.0) - s) / 2, s, s)
     }
 
     pub(super) fn tab_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -3670,8 +3735,10 @@ impl Ui {
 
     fn paint_tabs(&mut self, cv: &mut Canvas) {
         let r = self.lay.tabs;
-        cv.fill(r, BG_INPUT());
-        cv.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), BORDER());
+        cv.fill(r, BG_SIDEBAR());
+        if r.is_empty() {
+            return;
+        }
         let (rects, plus) = self.tab_rects();
         let (ui, semi) = (self.f.ui, self.f.semi);
         for (i, t) in rects.iter().enumerate() {
@@ -3680,31 +3747,20 @@ impl Ui {
             }
             let active = i == self.cur_tab;
             let hover = self.tab_hover == Some(i);
-            let bg = if active {
-                BG_SIDEBAR()
-            } else if hover {
-                BG_HOVER()
-            } else {
-                BG_INPUT()
-            };
-            // Active tab lifts via matte surface elevation seamlessly into content (no bright top stripe).
-            cv.fill(Rect::new(t.x, t.y, t.w, t.h + if active { 1 } else { 0 }), bg);
-            if active {
-                if t.x > r.x {
-                    cv.fill(Rect::new(t.x, t.y, 1, t.h), BORDER());
-                }
-                cv.fill(Rect::new(t.right() - 1, t.y, 1, t.h), BORDER());
+            if active || hover {
+                let pill = Rect::new(t.x + self.px(3.0), t.y, t.w - self.px(4.0), t.h - self.px(3.0));
+                cv.fill_round(pill, self.pf(metrics().radius_md), if active { BG_CHOSEN() } else { BG_HOVER() });
             } else if i + 1 != self.cur_tab {
                 // Quiet separator between inactive tabs.
-                cv.fill(Rect::new(t.right() - 1, t.y + self.px(7.0), 1, t.h - self.px(14.0)), BORDER());
+                cv.fill(Rect::new(t.right() - 1, t.y + self.px(8.0), 1, t.h - self.px(19.0)), BORDER());
             }
             let name = self.tabs[i].title().to_string();
-            // User-chosen custom tab colour: subtle thin accent bar only when set.
+            // The colour the user gave the tab.
             if let Some(c) = self.tabs[i].color.and_then(|c| TAB_COLORS.get(c as usize)) {
-                let h = if active { self.px(2.0).max(2) } else { self.px(1.5).max(1) };
-                cv.fill(Rect::new(t.x, t.y, t.w, h), c.1);
+                let dot = self.pf(3.0);
+                cv.fill_circle(t.x as f32 + self.pf(15.0), t.y as f32 + (t.h as f32 - self.pf(3.0)) / 2.0, dot, c.1);
             }
-            let base = (t.y as f32 + t.h as f32 / 2.0 + self.pf(4.5)).round();
+            let base = (t.y as f32 + (t.h as f32 - self.pf(3.0)) / 2.0 + self.pf(4.5)).round();
             // The close button's room is kept on both sides whether it
             // shows or not: the label never moves when the pointer comes.
             let close_w = self.pf(28.0);
@@ -4067,7 +4123,7 @@ impl Ui {
         let gx = l.x as f32 + self.pf(10.0);
         let text_x = gx + self.graph_lanes_shown() as f32 * self.lane_w() + self.pf(10.0);
         let sha_x = (l.right() - self.lay.scrollbar.w) as f32 - self.pf(78.0);
-        let date_x = sha_x - self.pf(104.0);
+        let date_x = sha_x - self.pf(96.0);
         let author_x = date_x - self.pf(138.0);
         (text_x, author_x, date_x, sha_x)
     }
@@ -4075,7 +4131,7 @@ impl Ui {
     fn paint_list(&mut self, cv: &mut Canvas) {
         let l = self.lay.list;
         let clip = cv.clip();
-        let (ui, semi) = (self.f.ui, self.f.semi);
+        let ui = self.f.ui;
         let (text_x, author_x, date_x, sha_x) = self.list_columns();
         let head = self.lay.list_head;
         if !clip.intersect(head).is_empty() && self.r.search.is_some() {
@@ -4126,9 +4182,6 @@ impl Ui {
             self.glyph(cv, Glyph::Search, fr.x as f32 + self.pf(11.0), cy, self.pf(5.4), fc);
             self.te.draw(cv, ui, self.pf(11.0), fr.x as f32 + self.pf(21.0), base, fl, fc, fw);
             self.head_find_rect = fr;
-            for (x, t) in [(author_x, "Author"), (date_x, "Date"), (sha_x, "Commit")] {
-                self.te.draw(cv, ui, self.pf(11.0), x, base, t, TEXT_4(), self.pf(100.0));
-            }
         }
         let body = Rect::new(l.x, self.lay.list_body.y, l.w - self.lay.scrollbar.w, self.lay.list_body.h);
         if !clip.intersect(body).is_empty() {
@@ -4141,7 +4194,7 @@ impl Ui {
                 }
                 let rr = Rect::new(body.x, y, body.w, self.lay.row_h);
                 let old = cv.set_clip(clip.intersect(body).intersect(rr));
-                self.paint_row(cv, row, rr, text_x, author_x, date_x, sha_x, ui, semi);
+                self.paint_row(cv, row, rr, text_x, author_x, date_x, sha_x, ui);
                 // A search dims what doesn't match; the matches stay bright.
                 if self.row_dimmed(row) {
                     cv.fill_alpha(rr, BG(), 120);
@@ -4182,7 +4235,6 @@ impl Ui {
         date_x: f32,
         sha_x: f32,
         ui: FontId,
-        semi: FontId,
     ) {
         let selected = row == self.r.sel;
         let bg = if selected {
@@ -4204,95 +4256,56 @@ impl Ui {
         self.paint_graph(cv, row, r, bg);
         let c = &self.r.commits[row];
         let base = (r.y as f32 + r.h as f32 / 2.0 + self.pf(4.5)).round();
+        // Every subject starts at the same x, so the eye runs straight down
+        // the list (FF-68). What varies per row comes after it: the refs. The
+        // arrows to push and pull have a column of their own while there are any.
         let mut x = text_x;
-        // Ref chips.
-        let chips: Vec<u32> = self.r.chips.get(&c.id).cloned().unwrap_or_default();
-        let max_x = author_x - self.pf(16.0);
-        for (k, &ri) in chips.iter().enumerate() {
-            if k == 3 {
-                let more = format!("+{}", chips.len() - 3);
-                x = self.te.draw(cv, semi, self.pf(11.0), x, base, &more, TEXT_3(), max_x - x) + self.pf(8.0);
-                break;
-            }
-            let rf = &self.r.refs.refs[ri as usize];
-            // Unified calm matte chips: HEAD stays the single warm anchor; all
-            // other refs share one quiet neutral pill with semantic color only
-            // on the leading glyph.
-            let (cbg, cborder, ccolor, cfg, cfont) = if rf.is_head {
-                (ACCENT_SOFT(), ACCENT_BORDER(), ACCENT_FG(), ACCENT_FG(), semi)
+        if !self.r.ahead_ids.is_empty() || !self.r.behind_ids.is_empty() {
+            let mark = if self.r.ahead_ids.contains(&c.id) {
+                Some(("↑", ACCENT_FG()))
+            } else if self.r.behind_ids.contains(&c.id) {
+                Some(("↓", REMOTE_FG()))
             } else {
-                let (glyph_c, label_c) = match rf.kind {
-                    RefKind::Local => (LOCAL_FG(), TEXT_2()),
-                    RefKind::Remote => (REMOTE_FG(), TEXT_2()),
-                    RefKind::Tag => (TAG_FG(), TEXT_2()),
-                    _ => (STASH_FG(), TEXT_3()),
-                };
-                (BG_PANEL(), BORDER_SOFT(), glyph_c, label_c, ui)
+                None
             };
-            let name = rf.name.to_string();
-            let glyph = match rf.kind {
-                _ if rf.is_head => Glyph::Head,
-                RefKind::Local => Glyph::Branch,
-                RefKind::Remote => Glyph::Remote,
-                RefKind::Tag => Glyph::Tag,
-                _ => Glyph::Stash,
-            };
-            let tw = self.te.measure(cfont, self.pf(11.0), &name).min(self.pf(155.0));
-            let iw = self.pf(13.0);
-            let cw = tw + iw + self.pf(12.0);
-            if x + cw > max_x - self.pf(60.0) {
-                break;
+            if let Some((m, color)) = mark {
+                self.te.draw(cv, ui, self.pf(11.0), x, base, m, color, self.pf(13.0));
             }
-            let chip =
-                Rect::new(x as i32, (r.y as f32 + r.h as f32 / 2.0 - self.pf(9.5)) as i32, cw as i32, self.px(19.0));
-            cv.round_border(chip, self.pf(metrics().radius_sm), cborder, cbg);
-            let cy = r.y as f32 + r.h as f32 / 2.0;
-            self.glyph(cv, glyph, x + self.pf(9.5), cy, self.pf(4.6), ccolor);
-            self.te.draw(cv, cfont, self.pf(11.0), x + self.pf(5.5) + iw, base - self.pf(0.6), &name, cfg, tw + 1.0);
-            x += cw + self.pf(5.0);
+            x += self.pf(13.0);
         }
-        // To push (↑) or to pull (↓).
-        let mark = if self.r.ahead_ids.contains(&c.id) {
-            Some(("↑", ACCENT_FG()))
-        } else if self.r.behind_ids.contains(&c.id) {
-            Some(("↓", REMOTE_FG()))
-        } else {
-            None
-        };
-        if let Some((m, color)) = mark {
-            x = self.te.draw(cv, ui, self.pf(11.0), x, base, m, color, self.pf(13.0)) + self.pf(4.0);
-        }
+        let c = c.clone();
+        let max_x = author_x - self.pf(16.0);
+        let chips = self.row_chips(&c.id, (max_x - x) * 0.55);
+        let chips_w: f32 = chips.iter().map(|k| k.w + self.pf(5.0)).sum();
         let merge = c.parents.len() > 1;
-        let subj_color = if merge { TEXT_3() } else { TEXT() };
-        // Steady single-weight subject: calm conventional prefix in secondary
-        // tone instead of bold weight jitter on every row.
+        let subj_color = if merge && !selected { TEXT_3() } else { TEXT() };
+        let subj_w = max_x - x - chips_w - if chips.is_empty() { 0.0 } else { self.pf(8.0) };
+        // A conventional prefix (`fix(ui): `) steps back a little: the words
+        // after it are the news.
         let (prefix, rest) = split_prefix(&c.subject);
-        let prefix_color = if merge {
-            TEXT_3()
-        } else if selected {
-            TEXT()
-        } else {
-            TEXT_2()
-        };
-        let x = if prefix.is_empty() {
-            x
-        } else {
-            self.te.draw(cv, ui, self.pf(13.0), x, base, prefix, prefix_color, max_x - x)
-        };
-        let end = self.te.draw(cv, ui, self.pf(13.0), x, base, rest, subj_color, max_x - x);
-        if c.has_body && end + self.pf(16.0) < max_x {
+        let prefix_c = if merge && !selected { TEXT_3() } else { TEXT_2() };
+        let after = self.te.draw(cv, ui, self.pf(13.0), x, base, prefix, prefix_c, subj_w);
+        let mut end = self.te.draw(cv, ui, self.pf(13.0), after, base, rest, subj_color, subj_w - (after - x));
+        if c.has_body && end + self.pf(16.0) < x + subj_w {
             // "Has a description" marker.
-            let mx = end + self.pf(8.0);
+            let mx = end + self.pf(7.0);
             for k in 0..3 {
                 cv.fill_circle(mx + k as f32 * self.pf(3.2), base - self.pf(3.2), self.pf(1.0), TEXT_4());
             }
+            end = mx + self.pf(8.0);
         }
-        let author_c = if selected { TEXT() } else { TEXT_2() };
+        let mut chip_x = end + self.pf(10.0);
+        for k in &chips {
+            self.paint_chip(cv, k, chip_x, r, base);
+            chip_x += k.w + self.pf(5.0);
+        }
+        // Who, when and which: there when looked for, quieter than the subject.
         let meta_c = if selected { TEXT_2() } else { TEXT_3() };
-        self.te.draw(cv, ui, self.pf(12.5), author_x, base, &c.author, author_c, date_x - author_x - self.pf(12.0));
+        self.te.draw(cv, ui, self.pf(12.0), author_x, base, &c.author, meta_c, date_x - author_x - self.pf(12.0));
         let when = fmt::relative(c.time, self.now, self.r.tz);
-        self.te.draw(cv, ui, self.pf(12.0), date_x, base, &when, meta_c, sha_x - date_x - self.pf(10.0));
-        self.te.draw(cv, self.f.mono, self.pf(12.0), sha_x, base, &c.id.short(8), meta_c, self.pf(80.0));
+        self.te.draw(cv, ui, self.pf(12.0), date_x, base, &when, meta_c, sha_x - date_x - self.pf(18.0));
+        let sha_c = if selected { TEXT_2() } else { TEXT_4() };
+        self.te.draw(cv, self.f.mono, self.pf(11.5), sha_x, base, &c.id.short(8), sha_c, self.pf(80.0));
         // CI status before the SHA: quiet muted dot.
         if let Some((st, _)) = self.r.ci.get(&c.id) {
             let color = match st {
@@ -4302,6 +4315,66 @@ impl Ui {
             };
             cv.fill_circle(sha_x - self.pf(9.0), base - self.pf(3.8), self.pf(2.5), color);
         }
+    }
+
+    /// The ref chips of a commit that fit in `room`: HEAD first (the order
+    /// of `chips`), at most three, then how many more there are.
+    fn row_chips(&mut self, id: &Oid, room: f32) -> Vec<Chip> {
+        const SHOWN: usize = 3;
+        let refs: Vec<u32> = self.r.chips.get(id).cloned().unwrap_or_default();
+        let (ui, semi) = (self.f.ui, self.f.semi);
+        let fs = self.pf(11.0);
+        let mut out: Vec<Chip> = Vec::new();
+        let mut used = 0.0;
+        for (k, &ri) in refs.iter().enumerate() {
+            let rf = &self.r.refs.refs[ri as usize];
+            let glyph = match rf.kind {
+                _ if rf.is_head => Glyph::Head,
+                RefKind::Local => Glyph::Branch,
+                RefKind::Remote => Glyph::Remote,
+                RefKind::Tag => Glyph::Tag,
+                _ => Glyph::Stash,
+            };
+            let color = match rf.kind {
+                _ if rf.is_head => ACCENT_FG(),
+                RefKind::Local => LOCAL_FG(),
+                RefKind::Remote => REMOTE_FG(),
+                RefKind::Tag => TAG_FG(),
+                _ => STASH_FG(),
+            };
+            let (head, name) = (rf.is_head, rf.name.to_string());
+            // Long names keep both ends: they often differ only at the end.
+            let (font, longest) = (if head { semi } else { ui }, self.pf(190.0));
+            let label = fit_middle(&mut self.te, font, fs, &name, longest);
+            let w = self.te.measure(font, fs, &label) + self.pf(25.0);
+            if k == SHOWN || (k > 0 && used + w > room) {
+                let label = format!("+{}", refs.len() - k);
+                let w = self.te.measure(ui, fs, &label) + self.pf(6.0);
+                out.push(Chip { label, glyph: None, color: TEXT_3(), head: false, w });
+                break;
+            }
+            used += w + self.pf(5.0);
+            out.push(Chip { label, glyph: Some(glyph), color, head, w });
+        }
+        out
+    }
+
+    fn paint_chip(&mut self, cv: &mut Canvas, k: &Chip, x: f32, row: Rect, base: f32) {
+        let fs = self.pf(11.0);
+        let base = base - self.pf(0.6);
+        let Some(glyph) = k.glyph else {
+            self.te.draw(cv, self.f.ui, fs, x, base, &k.label, TEXT_3(), k.w);
+            return;
+        };
+        let mid = row.y as f32 + row.h as f32 / 2.0;
+        let h = self.px(18.0);
+        let r = Rect::new(x as i32, mid as i32 - h / 2, k.w as i32, h);
+        // Colour names the kind on the icon only; HEAD alone is tinted.
+        let (bg, fg, font) =
+            if k.head { (ACCENT_SOFT(), ACCENT_FG(), self.f.semi) } else { (CHIP_BG(), TEXT_2(), self.f.ui) };
+        cv.fill_round(r, self.pf(metrics().radius_sm), bg);
+        self.glyph(cv, glyph, x + self.pf(10.0), mid, self.pf(4.4), k.color);
+        self.te.draw(cv, font, fs, x + self.pf(18.5), base, &k.label, fg, k.w);
     }
 
     fn paint_graph(&self, cv: &mut Canvas, row: usize, r: Rect, bg: u32) {
@@ -4341,59 +4414,71 @@ impl Ui {
     }
 
     fn header_h(&self) -> i32 {
-        self.px(140.0) + self.details_extra
+        self.details_head_h
     }
 
-    /// Body lines shown at most, and the default room (two lines).
-    const BODY_LINES: usize = 3;
-    /// From the end of the description to the author row's centre.
-    const BODY_GAP: f32 = 20.0;
-
-    /// Recomputes the details header's extra height for the selected
-    /// commit's message (on new details and on resize, never mid-paint).
-    fn update_details_extra(&mut self) {
-        let extra = self.details_extra_for();
-        if extra != self.details_extra {
-            self.details_extra = extra;
-            self.damage.rects.push(self.lay.details);
-        }
-    }
-
-    /// The header's height change for the selected commit: positive for a
-    /// long message, negative for one without a description, which closes
-    /// the room the description would take (no empty gap above the author).
-    /// It reads the list data first (subject, has-a-body), so the header
-    /// is right in the same frame; the details only refine a long body.
-    fn details_extra_for(&mut self) -> i32 {
-        let Some(c) = self.r.commits.get(self.r.sel) else { return 0 };
+    /// The commit header's layout: the subject, who and when, then the
+    /// description. The list data gives subject and has-a-body, so it is
+    /// right in the frame of the selection; the details refine the body.
+    fn details_head(&mut self) -> DetailsHead {
         let (ui, semi) = (self.f.ui, self.f.semi);
-        let maxw = self.lay.info.w as f32 - 2.0 * self.pf(18.0);
-        if maxw <= 0.0 {
-            return 0;
-        }
+        let maxw = (self.lay.info.w as f32 - 2.0 * self.pf(DETAILS_PAD)).max(1.0);
+        let Some(c) = self.r.commits.get(self.r.sel) else { return DetailsHead::default() };
+        let (id, has_body) = (c.id, c.has_body);
         let compare = self.r.compare;
         let subject = match compare {
+            // Plain ASCII: the UI font has every glyph on every OS.
             Some((a, b)) => format!("Changes from {} to {}", a.short(8), b.short(8)),
             None => c.subject.to_string(),
         };
-        let has_body = c.has_body;
-        let s14 = self.pf(15.0);
-        let subj = wrap(&mut self.te, semi, s14, &subject, maxw).len().clamp(1, 2);
-        let y = self.pf(26.0) + subj as f32 * self.pf(21.0);
-        let body: Vec<String> = match &self.r.details {
-            Some(det) if compare.is_none() => body_paragraphs(&det.message),
-            _ => Vec::new(),
-        };
-        let loaded = self.r.details.as_ref().is_some_and(|d| d.id == c.id);
-        let no_body = compare.is_some() || if loaded { body.is_empty() } else { !has_body };
-        if no_body {
-            return (y + self.pf(22.0) - self.pf(96.0)).round().min(0.0) as i32;
+        let (subject_fs, body_fs, body_w) = (self.pf(15.0), self.pf(12.5), maxw - self.pf(8.0));
+        let mut h =
+            DetailsHead { subject: wrap(&mut self.te, semi, subject_fs, &subject, maxw), ..DetailsHead::default() };
+        h.subject.truncate(2);
+        let lines = h.subject.len().max(1) as f32;
+        // The controls of a comparison take a row of their own.
+        let controls = if compare.is_some() { self.pf(32.0) } else { 0.0 };
+        h.author_y = self.pf(26.0) + lines * self.pf(21.0) + controls + self.pf(7.0);
+        let below = h.author_y + self.pf(20.0);
+        let loaded = self.r.details.as_ref().filter(|d| d.id == id && compare.is_none());
+        let paragraphs = loaded.map(|d| body_paragraphs(&d.message)).unwrap_or_default();
+        for p in &paragraphs {
+            let w = wrap(&mut self.te, ui, body_fs, p, body_w);
+            if w.is_empty() { h.body.push(String::new()) } else { h.body.extend(w) }
         }
-        let s12 = self.pf(12.5);
-        let lines: usize = body.iter().map(|p| wrap(&mut self.te, ui, s12, p, maxw).len().max(1)).sum();
-        let shown = if loaded { lines.clamp(1, Self::BODY_LINES) } else { 2 };
-        let meta = y + shown as f32 * self.pf(18.0) + self.pf(Self::BODY_GAP);
-        (meta - self.pf(96.0)).round() as i32
+        let lh = self.pf(BODY_LINE);
+        // The description takes what the file list can spare, and scrolls
+        // when it is longer: it is never cut off without a way to read it.
+        let files = self.r.details.as_ref().map_or(4, |d| d.files.len().clamp(1, 4)) as f32;
+        let spare = self.lay.info.h as f32 - below - self.pf(34.0 + 26.0 + 20.0) - files * self.pf(26.0);
+        let most = match self.layout {
+            DetailsLayout::Below => (spare / lh).max(3.0) as usize,
+            DetailsLayout::Beside => 10,
+        };
+        h.fit = if loaded.is_some() {
+            h.body.len().min(most)
+        } else if has_body && compare.is_none() {
+            2
+        } else {
+            0
+        };
+        h.body_y = below + self.pf(4.0);
+        h.h = if h.fit == 0 {
+            (below + self.pf(8.0)).round() as i32
+        } else {
+            (h.body_y + h.fit as f32 * lh + self.pf(10.0)).round() as i32
+        };
+        h
+    }
+
+    /// Recomputes the header's height for the selected commit's message (on
+    /// new details and on resize, never mid-paint).
+    fn update_details_head(&mut self) {
+        let h = self.details_head().h;
+        if h != self.details_head_h {
+            self.details_head_h = h;
+            self.damage.rects.push(self.lay.details);
+        }
     }
 
     fn file_rows_visible(&self) -> usize {
@@ -4425,7 +4510,7 @@ impl Ui {
 
     fn paint_details(&mut self, cv: &mut Canvas) {
         let d = self.lay.details;
-        cv.fill(d, BG_PANEL());
+        cv.fill(d, BG());
         match self.layout {
             DetailsLayout::Beside => cv.fill(Rect::new(d.x, d.y, 1, d.h), BORDER()),
             DetailsLayout::Below => cv.fill(Rect::new(d.x, d.y, d.w, 1), BORDER()),
@@ -4446,20 +4531,14 @@ impl Ui {
             return;
         };
         let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
-        let pad = self.pf(18.0);
+        let pad = self.pf(DETAILS_PAD);
         let x0 = d.x as f32 + pad;
         let maxw = d.w as f32 - 2.0 * pad;
+        let head = self.details_head();
         let mut y = d.y as f32 + self.pf(26.0);
-        // Subject (from list data: instant) and body (from details).
         let compare = self.r.compare;
-        let subject = match compare {
-            // Plain ASCII: the UI font has every glyph on every OS.
-            Some((a, b)) => format!("Changes from {} to {}", a.short(8), b.short(8)),
-            None => c.subject.to_string(),
-        };
-        let (s14, s12) = (self.pf(15.0), self.pf(12.5));
-        for line in wrap(&mut self.te, semi, s14, &subject, maxw).into_iter().take(2) {
-            self.te.draw(cv, semi, s14, x0, y, &line, TEXT(), maxw);
+        for line in &head.subject {
+            self.te.draw(cv, semi, self.pf(15.0), x0, y, line, TEXT(), maxw);
             y += self.pf(21.0);
         }
         self.compare_btns = [Rect::default(); 2];
@@ -4488,66 +4567,53 @@ impl Ui {
                 bx += w + self.pf(8.0);
             }
         }
-        let body: Vec<String> = match &self.r.details {
-            Some(_) if compare.is_some() => Vec::new(),
-            Some(det) => body_paragraphs(&det.message),
-            None => Vec::new(),
-        };
-        // The body gets the lines that fit above the author row; the last
-        // visible line ends in an ellipsis when more text follows.
-        let meta_y = d.y as f32 + self.pf(96.0) + self.details_extra as f32;
-        let lh = self.pf(18.0);
-        let fit = ((meta_y - self.pf(Self::BODY_GAP) - y) / lh).round().max(0.0) as usize;
-        let lines: Vec<String> = body
-            .iter()
-            .flat_map(|p| {
-                let w = wrap(&mut self.te, ui, s12, p, maxw);
-                if w.is_empty() { vec![String::new()] } else { w }
-            })
-            .collect();
-        for (k, line) in lines.iter().take(fit).enumerate() {
-            let more = k + 1 == fit && lines.len() > fit;
-            let text = if more && !line.is_empty() { format!("{line} …") } else { line.clone() };
-            if !text.is_empty() {
-                self.te.draw(cv, ui, s12, x0, y + self.pf(2.0), &text, TEXT_2(), maxw);
-            }
-            y += lh;
-        }
-        // Calm airier meta block with desaturated avatar and matte initials.
+        // Who and when, with the commit's own id and its parents.
+        let ay = d.y as f32 + head.author_y;
         let av = self.pf(12.0);
-        cv.fill_circle(x0 + av, meta_y, av, avatar(&c.email));
+        cv.fill_circle(x0 + av, ay, av, avatar(&c.email));
         let ini = fmt::initials(&c.author);
-        let ini_fg = if is_light() { BG_PANEL() } else { TEXT() };
         let iw = self.te.measure(semi, self.pf(10.0), &ini);
-        self.te.draw(cv, semi, self.pf(10.0), x0 + av - iw / 2.0, meta_y + self.pf(3.5), &ini, ini_fg, av * 2.0);
+        self.te.draw(cv, semi, self.pf(10.0), x0 + av - iw / 2.0, ay + self.pf(3.5), &ini, 0xf2f3f5, av * 2.0);
         let mx = x0 + av * 2.0 + self.pf(10.0);
-        let end = self.te.draw(cv, semi, self.pf(12.5), mx, meta_y - self.pf(2.0), &c.author, TEXT(), maxw * 0.5);
-        self.te.draw(
-            cv,
-            ui,
-            self.pf(11.5),
-            end + self.pf(7.0),
-            meta_y - self.pf(2.0),
-            &c.email,
-            TEXT_4(),
-            x0 + maxw - end - self.pf(7.0),
-        );
-        let when = format!("{}  ·  {}", fmt::date_time(c.time, self.r.tz), fmt::relative(c.time, self.now, self.r.tz));
-        self.te.draw(cv, ui, self.pf(11.5), mx, meta_y + self.pf(12.0), &when, TEXT_3(), maxw);
-        let sha_y = meta_y + self.pf(28.0);
-        let mut sx = self.te.draw(cv, mono, self.pf(11.5), x0, sha_y, &c.id.short(12), TEXT_3(), maxw);
-        for p in c.parents.iter().take(2) {
-            sx = self.te.draw(cv, ui, self.pf(11.5), sx + self.pf(12.0), sha_y, "parent", TEXT_4(), maxw);
-            sx = self.te.draw(cv, mono, self.pf(11.5), sx + self.pf(6.0), sha_y, &p.short(8), TEXT_3(), maxw);
+        let mw = x0 + maxw - mx;
+        let end = self.te.draw(cv, semi, self.pf(12.5), mx, ay - self.pf(2.0), &c.author, TEXT(), mw * 0.6);
+        let ex = end + self.pf(8.0);
+        self.te.draw(cv, ui, self.pf(11.5), ex, ay - self.pf(2.0), &c.email, TEXT_4(), mx + mw - ex);
+        let l2 = ay + self.pf(13.0);
+        let when = fmt::date_and_age(c.time, self.now, self.r.tz);
+        let mut sx = self.te.draw(cv, ui, self.pf(11.5), mx, l2, &when, TEXT_3(), mw) + self.pf(12.0);
+        let ids = std::iter::once(("", c.id.short(8))).chain(c.parents.iter().take(2).map(|p| ("parent ", p.short(8))));
+        for (what, id) in ids {
+            let w = self.te.measure(ui, self.pf(11.5), what) + self.te.measure(mono, self.pf(11.0), &id);
+            if sx + w > mx + mw {
+                break;
+            }
+            sx = self.te.draw(cv, ui, self.pf(11.5), sx, l2, what, TEXT_4(), w);
+            sx = self.te.draw(cv, mono, self.pf(11.0), sx, l2, &id, TEXT_3(), w) + self.pf(12.0);
+        }
+        // The description, scrolled by the wheel when it is longer.
+        let lh = self.pf(BODY_LINE);
+        let area = Rect::new(d.x, (d.y as f32 + head.body_y) as i32, d.w, (head.fit as f32 * lh) as i32);
+        let over = head.body.len().saturating_sub(head.fit);
+        self.r.body_top = self.r.body_top.min(over);
+        self.body_area = (area, over);
+        for (k, line) in head.body.iter().skip(self.r.body_top).take(head.fit).enumerate() {
+            let ly = area.y as f32 + (k as f32 + 1.0) * lh - self.pf(5.0);
+            self.te.draw(cv, ui, self.pf(12.5), x0, ly, line, TEXT_2(), maxw);
+        }
+        if over > 0 {
+            let th = ((area.h as f32 * head.fit as f32 / head.body.len() as f32) as i32).max(self.px(16.0));
+            let ty = area.y + ((area.h - th) as f32 * self.r.body_top as f32 / over as f32) as i32;
+            let bar = Rect::new(d.right() - self.px(8.0), ty, self.px(3.0), th);
+            cv.fill_round(bar, self.pf(1.5), BORDER_HOVER());
         }
         // Files.
         let fh_y = d.y + self.header_h();
-        cv.fill(Rect::new(d.x + 1, fh_y, d.w - 1, 1), BORDER());
         let fbase = fh_y as f32 + self.pf(23.0);
         let focus_files = self.focus == Focus::Files;
         match &self.r.details {
             None => {
-                self.te.draw(cv, semi, self.pf(11.0), x0, fbase, "CHANGED FILES", TEXT_3(), maxw);
+                self.te.draw(cv, semi, self.pf(11.5), x0, fbase, "Files", TEXT_3(), maxw);
                 let fr = self.files_rect();
                 for k in 0..3 {
                     let yy = fr.y + k * self.px(26.0) + self.px(9.0);
@@ -4564,7 +4630,7 @@ impl Ui {
                     (a.0 + f.added.unwrap_or(0) as u64, a.1 + f.removed.unwrap_or(0) as u64)
                 });
                 let n = det.files.len();
-                let title = format!("{} {}", fmt::num(n), if n == 1 { "FILE" } else { "FILES" });
+                let title = format!("{} {}", fmt::num(n), if n == 1 { "file" } else { "files" });
                 let e = self.te.draw(
                     cv,
                     semi,
@@ -4606,7 +4672,7 @@ impl Ui {
                         self.pf(11.0),
                         e + self.pf(10.0),
                         fbase,
-                        &format!("· {} MATCH{}", fmt::num(nm), if nm == 1 { "" } else { "ES" }),
+                        &format!("· {} match{}", fmt::num(nm), if nm == 1 { "" } else { "es" }),
                         ACCENT_FG(),
                         maxw,
                     );
@@ -4714,8 +4780,7 @@ impl Ui {
         cv.fill(Rect::new(r.x, r.y, 1, r.h), BORDER());
         cv.fill(Rect::new(r.x + 1, r.y, r.w - 1, r.h), BG());
         let bar = Rect::new(r.x + 1, r.y, r.w - 1, self.px(30.0));
-        cv.fill(bar, BG_BAR());
-        cv.fill(Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), BORDER());
+        cv.fill(Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), BORDER_SOFT());
         let base = (bar.y as f32 + bar.h as f32 / 2.0 + self.pf(4.5)).round();
         let pad = self.pf(16.0);
         let Some(diff) = self.r.diff.clone() else {
@@ -4788,7 +4853,7 @@ impl Ui {
         if n == 0 || strip.h <= 0 {
             return strip;
         }
-        cv.fill(strip, BG_SIDEBAR());
+        cv.fill(strip, BG());
         let fit = (body.h / self.code_lh().max(1)) as usize;
         if n > fit {
             let y0 = strip.y + (top * strip.h as usize / n) as i32;
@@ -4913,7 +4978,7 @@ impl Ui {
         }
         let num_w = self.code_px(38.0);
         let gut = Rect::new(body.x, body.y, (num_w * 2.0 + self.pf(8.0)) as i32, body.h);
-        cv.fill(gut, BG_SIDEBAR());
+        cv.fill(gut, BG());
         let fs = self.code_fs();
         let old_clip = cv.clip();
         let (pairs, blocks) = self.diff_meta(diff);
@@ -4949,7 +5014,7 @@ impl Ui {
                 let gbg = match line.kind {
                     LineKind::Add => DIFF_ADD_LINE(),
                     LineKind::Del => DIFF_DEL_LINE(),
-                    _ => BG_SIDEBAR(),
+                    _ => bgc,
                 };
                 cv.fill(Rect::new(gut.x, y, gut.w, h), gbg);
             }
@@ -5072,8 +5137,6 @@ impl Ui {
 
     fn paint_status(&mut self, cv: &mut Canvas) {
         let r = self.lay.status;
-        cv.fill(r, BG_SIDEBAR());
-        cv.fill(Rect::new(r.x, r.y, r.w, 1), BORDER());
         let ui = self.f.ui;
         let base = (r.y as f32 + r.h as f32 / 2.0 + self.pf(4.0)).round();
         let cy = r.y as f32 + r.h as f32 / 2.0;
@@ -5089,6 +5152,10 @@ impl Ui {
         } else {
             None
         };
+        // Silent, it is not there: the sidebar and the content run down to
+        // the window's edge.
+        cv.fill(r, if said.is_some() || crate::trace_on() { BG_SIDEBAR() } else { BG() });
+        cv.fill(Rect::new(r.x, r.y, self.lay.side.w, r.h), BG_SIDEBAR());
         if let Some((dot, msg)) = said {
             cv.fill_circle(x + self.pf(3.0), cy, self.pf(3.5), dot);
             x += self.pf(14.0);

@@ -639,7 +639,7 @@ impl Ui {
         let mut hits: Vec<(Rect, FHit)> = Vec::new();
         let (ui, semi) = (self.f.ui, self.f.semi);
         // Filter field: borderless recessed input at rest, hairline on hover, accent on focus.
-        cv.fill(Rect::new(l.filter.x, l.filter.y, l.filter.w, l.filter.h + l.tree.h), BG_SIDEBAR());
+        cv.fill(Rect::new(l.filter.x, l.filter.y, l.filter.w, l.filter.h + l.tree.h), BG());
         cv.fill(Rect::new(l.tree.right() - 1, l.area.y, 1, l.area.h), BORDER_SOFT());
         let ff = l.filter.inset(self.px(10.0), self.px(6.0));
         let typing = self.r.files.focus == FFocus::Filter;
@@ -740,7 +740,7 @@ impl Ui {
         }
         cv.set_clip(old);
         // Tabs.
-        cv.fill(l.tabs, BG_BAR());
+        cv.fill(l.tabs, BG());
         cv.fill(Rect::new(l.tabs.x, l.tabs.bottom() - 1, l.tabs.w, 1), BORDER_SOFT());
         let tb = (l.tabs.y as f32 + l.tabs.h as f32 / 2.0 + self.pf(4.5)).round();
         let path = self.r.files.file.as_ref().map(|x| x.1.clone());
@@ -838,7 +838,7 @@ impl Ui {
         let num_w = self.code_px(52.0);
         let blame_w = if blame { self.pf(300.0).min(r.w as f32 * 0.4) } else { 0.0 };
         let gut = Rect::new(r.x, r.y, (num_w + blame_w) as i32, r.h);
-        cv.fill(gut, BG_SIDEBAR());
+        cv.fill(gut, BG());
         let clip = cv.clip();
         for (k, line) in loaded.content.lines.iter().enumerate().skip(top).take(fit) {
             let y = r.y + (k - top) as i32 * lh;

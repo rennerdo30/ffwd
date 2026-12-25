@@ -132,6 +132,26 @@ fn tree(
         let newest = |c: &Vec<(String, &Ref)>| c.iter().map(|x| x.1.time).max().unwrap_or(0);
         folders.sort_by(|a, b| newest(&b.1).cmp(&newest(&a.1)).then_with(|| a.0.cmp(&b.0)));
     }
+    // A folder with one thing in it is only a longer name: `fix/scroll` is
+    // one row, and `a/` holding nothing but `b/` is the folder `a/b`.
+    folders.retain_mut(|(seg, children)| {
+        while let Some((next, _)) = children[0].0.split_once('/').map(|(a, b)| (a.to_string(), b))
+            && children.len() > 1
+            && children.iter().all(|c| c.0.strip_prefix(&next).is_some_and(|r| r.starts_with('/')))
+        {
+            for c in children.iter_mut() {
+                c.0 = c.0[next.len() + 1..].to_string();
+            }
+            seg.push('/');
+            seg.push_str(&next);
+        }
+        if children.len() > 1 {
+            return true;
+        }
+        let (rest, r) = children.remove(0);
+        leaves.push((format!("{seg}/{rest}"), r));
+        false
+    });
     for (seg, children) in folders {
         let key = format!("{prefix}{seg}/");
         let open = filtering || !collapsed.contains(&key);
@@ -148,35 +168,35 @@ fn tree(
     } else {
         leaves.sort_by_key(|a| a.0.to_lowercase());
     }
-    let now = super::now_secs();
-    for (name, r) in leaves {
-        let mut it = SideItem::new(depth, kind, &name, format!("{prefix}{name}"));
-        it.target = Some(r.target);
-        it.current = r.is_head;
-        if kind == SideKind::Branch {
-            let mut b = String::new();
-            // An upstream that was deleted on the remote: say so (FF-36).
-            if r.upstream_gone {
-                b.push_str("gone");
-            }
-            if r.ahead > 0 {
-                b.push_str(&format!("↑{}", r.ahead));
-            }
-            if r.behind > 0 {
-                if !b.is_empty() {
-                    b.push(' ');
-                }
-                b.push_str(&format!("↓{}", r.behind));
-            }
-            it.badge = b;
-            if it.badge.is_empty() && r.time > 0 {
-                // How old its last commit is, quietly.
-                it.age = short_age(now - r.time);
-                it.age_secs = now - r.time;
-            }
-        }
-        out.push(it);
+    out.extend(leaves.iter().map(|(name, r)| leaf(depth, kind, name, prefix, r)));
+}
+
+/// The row of one branch, remote branch or tag.
+fn leaf(depth: u8, kind: SideKind, name: &str, prefix: &str, r: &Ref) -> SideItem {
+    let mut it = SideItem::new(depth, kind, name, format!("{prefix}{name}"));
+    it.target = Some(r.target);
+    it.current = r.is_head;
+    if kind != SideKind::Branch {
+        return it;
     }
+    // Its sync state; an upstream deleted on the remote says so (FF-36).
+    let mut parts: Vec<String> = Vec::new();
+    if r.upstream_gone {
+        parts.push("gone".into());
+    }
+    if r.ahead > 0 {
+        parts.push(format!("↑{}", r.ahead));
+    }
+    if r.behind > 0 {
+        parts.push(format!("↓{}", r.behind));
+    }
+    it.badge = parts.join(" ");
+    if it.badge.is_empty() && r.time > 0 {
+        // How old its last commit is, quietly.
+        it.age_secs = super::now_secs() - r.time;
+        it.age = short_age(it.age_secs);
+    }
+    it
 }
 
 impl Ui {
@@ -536,11 +556,6 @@ impl Ui {
             let hot = self.side_view_hot == Some(k);
             if on {
                 cv.fill_round(*r, self.pf(5.0), BG_SELECT());
-                cv.fill_round(
-                    Rect::new(r.x, r.y + self.px(5.0), self.px(2.0).max(2), r.h - self.px(10.0)),
-                    self.pf(1.0),
-                    ACCENT(),
-                );
             } else if hot {
                 cv.fill_round(*r, self.pf(5.0), BG_HOVER());
             }
@@ -575,19 +590,22 @@ impl Ui {
                 self.te.draw(cv, f2, fs, sx, base - self.pf(0.5), &txt, col, tw + 2.0);
             }
         }
-        // Crisp hairline between primary workspace rows and filter/refs.
-        if let Some(last) = rects.get(primary.saturating_sub(1)) {
-            let p = self.side_panel();
-            cv.fill(
-                Rect::new(p.x + self.px(10.0), last.bottom() + self.px(6.0), p.w - self.px(20.0), 1),
-                BORDER_SOFT(),
-            );
-        }
         // Compact bottom footer strip for secondary views (Files, Activity, Reflog, Agents).
         if views.len() > primary {
             let footer = self.view_list_footer_rect();
-            cv.fill(footer, BG_PANEL());
             cv.fill(Rect::new(footer.x, footer.y, footer.w, 1), BORDER());
+            // Named when the names fit; a bare icon has to be guessed.
+            let fs = self.pf(11.0);
+            let icon_w = self.pf(17.0);
+            let widths: Vec<f32> = views
+                .iter()
+                .skip(primary)
+                .map(|v| {
+                    let count = if v.alert { self.te.measure(ui, fs, &v.count) + self.pf(4.0) } else { 0.0 };
+                    icon_w + self.te.measure(ui, fs, v.name) + count
+                })
+                .collect();
+            let named = widths.iter().zip(&rects[primary..]).all(|(w, r)| w + self.pf(4.0) <= r.w as f32);
             for (offset, (v, r)) in views.iter().skip(primary).zip(rects.iter().skip(primary)).enumerate() {
                 let k = primary + offset;
                 let on = v.key == cur;
@@ -598,30 +616,23 @@ impl Ui {
                     cv.fill_round(*r, self.pf(5.0), BG_HOVER());
                 }
                 let cy = r.y as f32 + r.h as f32 / 2.0;
-                let cx = r.x as f32 + r.w as f32 / 2.0 - if v.alert { self.pf(5.0) } else { 0.0 };
-                let gc = if on {
-                    TEXT()
-                } else if v.critical {
-                    DEL()
-                } else if hot {
-                    TEXT()
+                let base = (cy + self.pf(3.9)).round();
+                let (gc, tc) = if on || hot { (TEXT(), TEXT()) } else { (TEXT_3(), TEXT_3()) };
+                let count_c = if v.critical { DEL() } else { TEXT_2() };
+                let mid = r.x as f32 + r.w as f32 / 2.0;
+                if named {
+                    let x = mid - widths[offset] / 2.0;
+                    self.glyph(cv, v.glyph, x + self.pf(6.0), cy, self.pf(5.2), gc);
+                    let e = self.te.draw(cv, ui, fs, x + icon_w, base, v.name, tc, r.w as f32);
+                    if v.alert {
+                        self.te.draw(cv, semi, fs, e + self.pf(4.0), base, &v.count, count_c, self.pf(24.0));
+                    }
                 } else {
-                    TEXT_3()
-                };
-                self.glyph(cv, v.glyph, cx, cy, self.pf(5.8), gc);
-                if v.alert {
-                    let fs = self.pf(10.0);
-                    let col = if v.critical { DEL() } else { TEXT_2() };
-                    self.te.draw(
-                        cv,
-                        if v.critical { semi } else { ui },
-                        fs,
-                        cx + self.pf(8.5),
-                        (cy + self.pf(3.4)).round(),
-                        &v.count,
-                        col,
-                        self.pf(20.0),
-                    );
+                    let cx = mid - if v.alert { self.pf(5.0) } else { 0.0 };
+                    self.glyph(cv, v.glyph, cx, cy, self.pf(5.8), if v.critical { DEL() } else { gc });
+                    if v.alert {
+                        self.te.draw(cv, semi, fs, cx + self.pf(8.5), base, &v.count, count_c, self.pf(20.0));
+                    }
                 }
             }
         }
@@ -848,7 +859,16 @@ impl Ui {
         if !locals.is_empty() || !filtering {
             let n = fmt::num(locals.len());
             if header(&mut v, "Branches", "h:branches", n) {
-                tree(&mut v, locals, 0, "b:", SideKind::Branch, collapsed, filtering, recent);
+                // Where you are comes first, never inside a folder.
+                let (here, rest): (Vec<_>, Vec<_>) = locals.into_iter().partition(|(_, r)| r.is_head);
+                for part in [here, rest] {
+                    let nested = part.iter().all(|(_, r)| !r.is_head);
+                    if nested {
+                        tree(&mut v, part, 0, "b:", SideKind::Branch, collapsed, filtering, recent);
+                    } else {
+                        v.extend(part.iter().map(|(name, r)| leaf(0, SideKind::Branch, name, "b:", r)));
+                    }
+                }
             }
         }
         let remotes: Vec<&Ref> = refs.iter().filter(|r| r.kind == RefKind::Remote && matches(&r.name)).collect();
@@ -1241,11 +1261,10 @@ impl Ui {
     pub(super) fn paint_side(&mut self, cv: &mut Canvas) {
         let r = self.lay.side;
         cv.fill(r, BG_SIDEBAR());
-        cv.fill(Rect::new(r.right() - 1, r.y, 1, r.h), BORDER());
         self.paint_side_here(cv);
         self.paint_views(cv);
         let (ui, semi) = (self.f.ui, self.f.semi);
-        // Crisp recessed filter field: visible BORDER at rest, stronger on hover, accent on focus.
+        // The filter: a quiet well, outlined only while it is used.
         let fr = self.side_filter_rect();
         let typing = self.focus == Focus::SideFilter;
         let filter_hot = self.pointer_at.is_some_and(|(px, py)| fr.contains(px, py));
@@ -1254,7 +1273,7 @@ impl Ui {
         } else if filter_hot {
             BORDER_HOVER()
         } else {
-            BORDER()
+            BG_INPUT()
         };
         cv.round_border(fr, self.pf(5.0), border, BG_INPUT());
         let fcy = fr.y as f32 + fr.h as f32 / 2.0;
@@ -1319,15 +1338,15 @@ impl Ui {
             let indent = it.depth as f32 * self.pf(14.0);
             let cx = row.x as f32 + self.pf(12.0) + indent;
             if it.kind == SideKind::Header {
-                // Quiet uppercase section header with top breathing room (except first).
+                // Quiet section title with top breathing room (except first).
                 let hcy = bg_row.y as f32 + bg_row.h as f32 / 2.0 + if head_pad > 0 { self.pf(1.0) } else { 0.0 };
                 let hbase = (hcy + self.pf(3.6)).round();
-                let hcol = if selected || self.side_hover == Some(k) { TEXT_3() } else { TEXT_4() };
+                let hcol = if selected || self.side_hover == Some(k) { TEXT_2() } else { TEXT_3() };
                 if let Some(open) = it.expander {
                     self.chevron(cv, cx, hcy, open, TEXT_4());
                 }
-                let upper = it.label.to_uppercase();
-                let e = self.te.draw(cv, semi, self.pf(10.5), cx + self.pf(10.0), hbase, &upper, hcol, row.w as f32);
+                let hx = cx + self.pf(10.0);
+                let e = self.te.draw(cv, semi, self.pf(11.5), hx, hbase, &it.label, hcol, row.w as f32);
                 if !it.badge.is_empty() && it.expander == Some(false) {
                     self.te.draw(cv, ui, self.pf(10.5), e + self.pf(6.0), hbase, &it.badge, TEXT_4(), row.w as f32);
                 }

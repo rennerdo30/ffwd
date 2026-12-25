@@ -266,7 +266,7 @@ impl Ui {
         let l = self.activity_layout();
         let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
         let mut hits = Vec::new();
-        cv.fill(l.list, BG_SIDEBAR());
+        cv.fill(l.list, BG());
         cv.fill(Rect::new(l.list.right() - 1, l.area.y, 1, l.area.h), BORDER_SOFT());
         if self.activity.entries.is_empty() {
             let t = "Nothing has run yet. Fetch, pull, push, branch, stash and commit actions appear here with the exact git commands.";
@@ -319,7 +319,7 @@ impl Ui {
         }
         cv.set_clip(old);
         // The selected entry.
-        cv.fill(l.head, BG_BAR());
+        cv.fill(l.head, BG());
         cv.fill(Rect::new(l.head.x, l.head.bottom() - 1, l.head.w, 1), BORDER_SOFT());
         cv.fill(l.detail, BG());
         if let Some(e) = self.activity.get(self.activity.sel).cloned() {

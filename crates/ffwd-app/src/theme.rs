@@ -6,15 +6,16 @@
 //! iteration), and live `--tokens <file.toml>` overrides update the active
 //! atomic tables without recompiling at all.
 //!
-//! Dark theme notes:
-//! Neutral, slightly warm greys carry the interface; one amber accent marks
-//! what is active (the current tab, the focused field, HEAD, the primary
-//! action) and nothing else. Text sits on four steps whose contrast against
-//! the background stays readable without glare: TEXT ~11:1, TEXT_2 ~6.6:1,
-//! TEXT_3 ~4.8:1, TEXT_4 ~3.3:1 on BG (calm matte readability; TEXT_4 is for
-//! hints only). Subtle matte surface steps and whisper hairlines separate
-//! panes without shadows. Solid colours only (remote rule: codecs compress
-//! flat fills well); depth comes from value steps, not shadows or gradients.
+//! Two surfaces carry the window (FF-68): the chrome (top bar, tabs, sidebar,
+//! status bar) and the content (lists, details, diffs). Their step in value
+//! separates them, so panes need few lines and no boxes. Greys are neutral;
+//! one amber accent marks what is active or primary (HEAD, a focused field,
+//! the one filled button) and nothing else.
+//!
+//! Text sits on four steps against the content surface, about 12:1, 8.5:1,
+//! 5.7:1 and 4:1 in the dark theme. Pure white on near black (15:1 and more)
+//! glares: do not raise TEXT to "improve contrast", lower the quiet steps
+//! instead. Solid colours only (remote codecs compress flat fills well).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -163,37 +164,39 @@ macro_rules! define_palette {
 }
 
 define_palette! {
-    BG(bg) = 0x141519, 0xfafafa;
-    BG_SIDEBAR(bg_sidebar) = 0x1b1d22, 0xf0f1f4;
-    BG_BAR(bg_bar) = 0x21232a, 0xf4f5f7;
-    BG_PANEL(bg_panel) = 0x181a1f, 0xffffff;
-    BG_INPUT(bg_input) = 0x0e0f12, 0xe8eaef;
+    BG(bg) = 0x1b1c1f, 0xffffff;
+    BG_SIDEBAR(bg_sidebar) = 0x232428, 0xf4f4f6;
+    BG_BAR(bg_bar) = 0x232428, 0xf4f4f6;
+    BG_PANEL(bg_panel) = 0x212226, 0xf9f9fa;
+    BG_INPUT(bg_input) = 0x17181a, 0xecedf0;
     /// Under the pointer.
-    BG_HOVER(bg_hover) = 0x23262f, 0xe8ebf0;
+    BG_HOVER(bg_hover) = 0x2a2b30, 0xedeef1;
     /// A button or field under the pointer (one step brighter than rows).
-    CONTROL_HOVER(control_hover) = 0x2d313d, 0xe0e3ea;
+    CONTROL_HOVER(control_hover) = 0x34363c, 0xe4e5e9;
     /// While the mouse button is down.
-    BG_PRESS(bg_press) = 0x383e4e, 0xd4d8e2;
-    BG_SELECT(bg_select) = 0x263348, 0xdbe6f6;
-    BG_SELECT_DIM(bg_select_dim) = 0x1f2532, 0xe7ebf2;
+    BG_PRESS(bg_press) = 0x3f4249, 0xd8dae0;
+    BG_SELECT(bg_select) = 0x2c3a50, 0xd6e4f8;
+    BG_SELECT_DIM(bg_select_dim) = 0x2d2f34, 0xe8e9ed;
     /// A chosen segment of a segmented control.
-    BG_CHOSEN(bg_chosen) = 0x313644, 0xdce0e8;
+    BG_CHOSEN(bg_chosen) = 0x393c43, 0xdfe1e6;
     /// Selected text in a field.
     BG_TEXT_SELECT(bg_text_select) = 0x2d4466, 0xc2d6f2;
-    BORDER(border) = 0x313542, 0xd4d7df;
-    BORDER_SOFT(border_soft) = 0x262934, 0xe4e6ec;
+    /// A ref chip in the history.
+    CHIP_BG(chip_bg) = 0x2b2d32, 0xeeeff2;
+    BORDER(border) = 0x303237, 0xdddee3;
+    BORDER_SOFT(border_soft) = 0x2a2c30, 0xe8e9ec;
     /// Outline of floating panels (palette, settings, agents).
-    BORDER_STRONG(border_strong) = 0x454b5c, 0xb8bcc8;
+    BORDER_STRONG(border_strong) = 0x464950, 0xc2c5cc;
     /// A control's border under the pointer.
-    BORDER_HOVER(border_hover) = 0x586075, 0x9499a8;
+    BORDER_HOVER(border_hover) = 0x5a5e67, 0x9da1ab;
     /// Menus, the palette and other floating panels: a step above everything.
-    BG_FLOAT(bg_float) = 0x242730, 0xffffff;
+    BG_FLOAT(bg_float) = 0x2a2b30, 0xffffff;
     /// Whitespace marks in diffs: present, but quieter than comments.
-    WS_MARK(ws_mark) = 0x4b5160, 0xb5bac6;
-    TEXT(text) = 0xedf0f5, 0x181a20;
-    TEXT_2(text_2) = 0xc6cbd6, 0x3e424d;
-    TEXT_3(text_3) = 0x9aa1b0, 0x5c6170;
-    TEXT_4(text_4) = 0x7e8596, 0x6f7585;
+    WS_MARK(ws_mark) = 0x4e525b, 0xbdc0c8;
+    TEXT(text) = 0xd9dbe0, 0x25272c;
+    TEXT_2(text_2) = 0xb4b8c0, 0x494d56;
+    TEXT_3(text_3) = 0x9196a0, 0x686c76;
+    TEXT_4(text_4) = 0x777c86, 0x7f838d;
     /// ffwd's one accent (the logo's colour).
     ACCENT(accent) = 0xe0a23e, 0xc27d18;
     /// Text on an accent fill.
@@ -201,33 +204,33 @@ define_palette! {
     /// Accent-coloured text on dark backgrounds.
     ACCENT_FG(accent_fg) = 0xedb860, 0x8c550b;
     /// A faint accent tint (the primary button at rest).
-    ACCENT_SOFT(accent_soft) = 0x292115, 0xf8ecd8;
-    ACCENT_SOFT_HOVER(accent_soft_hover) = 0x342919, 0xf2dfc0;
+    ACCENT_SOFT(accent_soft) = 0x3a2f1c, 0xfaebd0;
+    ACCENT_SOFT_HOVER(accent_soft_hover) = 0x473920, 0xf4ddb4;
     ACCENT_BORDER(accent_border) = 0x5c4828, 0xd9b378;
     ADD(add) = 0x64c481, 0x237a3e;
-    ADD_BG(add_bg) = 0x13261b, 0xe8f5ec;
-    ADD_TEXT(add_text) = 0xd4ecd9, 0x163820;
+    ADD_BG(add_bg) = 0x1d2c23, 0xe9f6ed;
+    ADD_TEXT(add_text) = 0xd0e0d4, 0x1d3a26;
     ADD_GUTTER(add_gutter) = 0x58a36f, 0x3c8252;
     DEL(del) = 0xe06c75, 0xb83737;
-    DEL_BG(del_bg) = 0x2b161a, 0xfaeaea;
-    DEL_TEXT(del_text) = 0xf2d2d5, 0x4d1c1c;
+    DEL_BG(del_bg) = 0x322124, 0xfcecec;
+    DEL_TEXT(del_text) = 0xe6d0d2, 0x4a2222;
     DEL_GUTTER(del_gutter) = 0xb86168, 0xb55959;
     DANGER_BORDER(danger_border) = 0x593138, 0xe0a4a4;
-    DIFF_ADD_LINE(diff_add_line) = 0x102117, 0xdff0e4;
-    DIFF_DEL_LINE(diff_del_line) = 0x241216, 0xf5dfdf;
-    HUNK_BG(hunk_bg) = 0x1b212e, 0xebf0f7;
-    HUNK_TEXT(hunk_text) = 0x91b4e6, 0x3b598a;
+    DIFF_ADD_LINE(diff_add_line) = 0x1d2c23, 0xe9f6ed;
+    DIFF_DEL_LINE(diff_del_line) = 0x322124, 0xfcecec;
+    HUNK_BG(hunk_bg) = 0x212226, 0xf4f4f6;
+    HUNK_TEXT(hunk_text) = 0x9196a0, 0x686c76;
     HUNK_BORDER(hunk_border) = 0x35435c, 0xb0c2de;
     MOD(mod_color) = 0xdab259, 0x946b10;
     /// The changed words inside a changed line (word highlights).
-    ADD_WORD(add_word) = 0x1f4a30, 0xbee6c9;
-    DEL_WORD(del_word) = 0x54232c, 0xf0c0c0;
+    ADD_WORD(add_word) = 0x2c5b3d, 0xbde6c9;
+    DEL_WORD(del_word) = 0x66323b, 0xf4c3c3;
     /// Syntax colours: crisp and readable on the deep dark and light canvases.
     SYN_KEYWORD(syn_keyword) = 0xc69ae0, 0x7c3b91;
     SYN_TYPE(syn_type) = 0x7db8e8, 0x216299;
     SYN_STRING(syn_string) = 0x93c987, 0x316e26;
     SYN_NUMBER(syn_number) = 0xe0b06b, 0x91560e;
-    SYN_COMMENT(syn_comment) = 0x7c8494, 0x6f7582;
+    SYN_COMMENT(syn_comment) = 0x7f858f, 0x777c87;
     REN(ren) = 0x82aae0, 0x2e5c9e;
     LOCAL_FG(local_fg) = 0x7cc994, 0x216339;
     REMOTE_BG(remote_bg) = 0x1d2432, 0xe4ebf5;

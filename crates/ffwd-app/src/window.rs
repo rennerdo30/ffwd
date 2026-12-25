@@ -437,14 +437,14 @@ impl App {
             return;
         }
         let m = crate::theme::metrics();
-        let (bar, tabs, status) = (px(m.top_bar_h).min(h), px(m.tab_bar_h), px(m.status_bar_h));
+        // No tab strip (it shows with a second repository) and no status bar
+        // (it is silent until there is news).
+        let bar = px(m.top_bar_h).min(h);
         let side = px(236.0).min(w / 4);
         for y in 0..h {
             let row = &mut buf[y * w..(y + 1) * w];
             if y < bar {
                 row.fill(crate::theme::BG_BAR());
-            } else if y < bar + tabs || y + status >= h {
-                row.fill(crate::theme::BG_SIDEBAR());
             } else {
                 row[..side].fill(crate::theme::BG_SIDEBAR());
                 row[side..].fill(crate::theme::BG());
