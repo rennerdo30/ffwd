@@ -63,6 +63,16 @@ fn messages() -> Vec<(&'static str, Apply)> {
         }),
         ("a merge stopped", |u| u.on_tab_msg(1, Msg::InProgress(Some("merge")))),
         ("the merge is over", |u| u.on_tab_msg(1, Msg::InProgress(None))),
+        ("changes in the way", |u| {
+            let way = ffwd_core::autostash::InTheWay { files: vec!["a.txt".into()], untracked: vec!["b.txt".into()] };
+            u.on_tab_msg(1, Msg::InTheWay(Box::new(crate::work::RefOp::Checkout("topic".into())), way));
+        }),
+        ("closing the question", |u| u.key(Key::Esc)),
+        ("a stopped merge with changes waiting", |u| {
+            u.on_tab_msg(1, Msg::StashWaits("0".into()));
+            u.on_tab_msg(1, Msg::InProgress(Some("merge")));
+        }),
+        ("the end of it", |u| u.on_tab_msg(1, Msg::InProgress(None))),
         ("commits to push and pull", |u| u.on_tab_msg(1, Msg::SyncMarks(vec![oid(1)], vec![oid(2)]))),
         ("no CI runs", |u| u.on_tab_msg(1, Msg::CiRuns(vec![(oid(1).to_string(), Ci::Failed, String::new())]))),
         ("other pull requests", |u| {

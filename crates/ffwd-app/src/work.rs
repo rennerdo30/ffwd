@@ -2,7 +2,9 @@
 //! (AGENTS.md performance rule 1). Results come back as `Msg` through a
 //! `Sink`: the winit event-loop proxy in a window, a channel in snapshots.
 
+use ffwd_core::autostash::{Aside, InTheWay, Rest};
 use ffwd_core::diff::{self, Details, FileDiff};
+use ffwd_core::refops::OpError;
 use ffwd_core::refs::{self, Refs, StatusSummary};
 use ffwd_core::undo::{self, Back, Point};
 use ffwd_core::{Commit, Git, Oid, log};
@@ -159,6 +161,11 @@ pub enum Msg {
     /// A branch, tag or history operation ended.
     /// (with the way back, when it moved the branch).
     RefOp(Result<String, ffwd_core::refops::OpError>, Option<Box<Point>>),
+    /// Git refused `op`, since uncommitted changes are in the way (FF-38).
+    InTheWay(Box<RefOp>, InTheWay),
+    /// The operation stopped halfway; the changes from before it wait in
+    /// this stash (its commit).
+    StashWaits(String),
     /// What a forced push would replace (FF-71). `asked`: the user chose it;
     /// otherwise a normal push was refused.
     ForcePlan {
@@ -174,9 +181,26 @@ pub enum Msg {
 }
 
 /// Runs a fetch, pull or push on a worker, reporting progress and the outcome.
-pub fn run_op(git: Git, op: ffwd_core::ops::Op, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>, sink: &Sink) {
+/// `aside`: with the uncommitted changes stashed meanwhile.
+pub fn run_op(
+    git: Git,
+    op: ffwd_core::ops::Op,
+    aside: Option<Aside>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sink: &Sink,
+) {
     spawn("op", sink, move |sink| {
-        let out = ffwd_core::ops::run(&git, op, cancel, |line| sink(Msg::OpProgress(line)));
+        let progress = |line| sink(Msg::OpProgress(line));
+        let out = match aside {
+            Some(a) => {
+                let (out, rest) = ffwd_core::ops::run_aside(&git, op, a, cancel, progress);
+                if let Rest::Waiting(id) = rest {
+                    sink(Msg::StashWaits(id));
+                }
+                out
+            }
+            None => ffwd_core::ops::run(&git, op, cancel, progress),
+        };
         sink(Msg::OpDone(out));
     });
 }
@@ -259,9 +283,33 @@ pub enum RefOp {
     ForcePush(Box<ffwd_core::force::Plan>),
     /// Take a history operation back, or redo it (FF-72).
     UndoHistory(Box<Point>),
+    /// One of these with the uncommitted changes stashed meanwhile (FF-38).
+    Aside(Box<RefOp>, Aside),
+    /// Put the changes back that wait in the stash with this commit.
+    PutBack(String),
 }
 
 impl RefOp {
+    /// What it does, for the operations that uncommitted changes can be in
+    /// the way of and that make sense with them stashed.
+    pub fn doing(&self) -> Option<String> {
+        use ffwd_core::ops::Op;
+        use ffwd_core::refops::MergeMode;
+        let short = |c: &str| c[..c.len().min(10)].to_string();
+        Some(match self {
+            RefOp::Checkout(t) | RefOp::CreateBranch(t, _, true) => format!("Checking out {t}"),
+            RefOp::PrCheckout(_, n) => format!("Checking out pull request #{n}"),
+            // A squash leaves staged changes of its own.
+            RefOp::Merge(_, MergeMode::Squash) => return None,
+            RefOp::Merge(w, _) => format!("Merging {w}"),
+            RefOp::Rebase(o) => format!("Rebasing onto {o}"),
+            RefOp::CherryPick(c) => format!("Cherry-picking {}", short(c)),
+            RefOp::Revert(c) => format!("Reverting {}", short(c)),
+            RefOp::Sync(Op::Pull | Op::PullMerge | Op::PullRebase) => "Pulling".into(),
+            _ => return None,
+        })
+    }
+
     /// What Undo calls this operation and how it goes back, for those that
     /// move the current branch.
     fn undoable(&self) -> Option<(String, Back)> {
@@ -277,6 +325,7 @@ impl RefOp {
             RefOp::Reset(_, ResetMode::Soft) => ("the reset".into(), Back::Branch),
             RefOp::Reset(_, ResetMode::Mixed) => ("the reset".into(), Back::Index),
             RefOp::Reset(_, ResetMode::Hard) => ("the reset".into(), Back::Files),
+            RefOp::Aside(op, _) => return op.undoable(),
             _ => return None,
         })
     }
@@ -284,6 +333,9 @@ impl RefOp {
     /// What the activity log calls it.
     pub fn title(&self) -> String {
         match self {
+            RefOp::Aside(op, a) if a.back => format!("{}, with the changes stashed meanwhile", op.title()),
+            RefOp::Aside(op, _) => format!("Stash, then {}", op.title()),
+            RefOp::PutBack(_) => "Put the stashed changes back".into(),
             RefOp::Checkout(t) => format!("Checkout {t}"),
             RefOp::CreateBranch(n, ..) => format!("Create branch {n}"),
             RefOp::Rename(o, n) => format!("Rename {o} to {n}"),
@@ -350,6 +402,8 @@ impl RefOp {
             RefOp::SetUpstream(..) => "Setting the upstream",
             RefOp::DeleteBranch(..) | RefOp::DeleteTag(_) => "Deleting",
             RefOp::CreateTag(..) => "Tagging",
+            RefOp::Aside(op, _) => op.verb(),
+            RefOp::PutBack(_) => "Putting the changes back",
             RefOp::Merge(..) => "Merging",
             RefOp::Rebase(_) => "Rebasing",
             RefOp::CherryPick(_) => "Cherry-picking",
@@ -402,56 +456,8 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
         let start = undoable.as_ref().and_then(|_| undo::position(&git));
         let (res, ran) = ffwd_core::git::with_progress(hook, || {
             ffwd_core::git::recording(|| match &op {
-                RefOp::Checkout(t) => r::checkout(&git, t),
-                RefOp::CreateBranch(n, at, sw) => r::create_branch(&git, n, at, *sw),
-                RefOp::Rename(o, n) => r::rename_branch(&git, o, n),
-                RefOp::UnsetUpstream(b) => r::unset_upstream(&git, b),
-                RefOp::SetUpstream(b, u) => r::set_upstream(&git, b, u),
-                RefOp::DeleteBranch(n, f) => r::delete_branch(&git, n, *f),
-                RefOp::CreateTag(n, at) => r::create_tag(&git, n, at, None),
-                RefOp::DeleteTag(n) => r::delete_tag(&git, n),
-                RefOp::Merge(w, m) => r::merge(&git, w, *m),
-                RefOp::Rebase(o) => r::rebase(&git, o),
-                RefOp::CherryPick(c) => r::cherry_pick(&git, c),
-                RefOp::Revert(c) => r::revert(&git, c),
-                RefOp::Reset(to, m) => r::reset(&git, to, *m),
-                RefOp::Abort(kind) => ffwd_core::conflict::abort_op(&git, kind).map_err(r::OpError::Failed),
-                RefOp::StashSave(m, o) => ffwd_core::stash::save(&git, m, *o),
-                RefOp::StashFiles(m, p, new) => ffwd_core::stash::save_files(&git, m, p, *new),
-                RefOp::StashApply(n, pop) => ffwd_core::stash::apply(&git, n, *pop),
-                RefOp::StashDrop(n) => ffwd_core::stash::drop(&git, n),
-                RefOp::StashRename(n, m) => ffwd_core::stash::rename(&git, n, m),
-                RefOp::RemoteAdd(n, u) => ffwd_core::remotes::add(&git, n, u),
-                RefOp::RemoteSetUrl(n, u) => ffwd_core::remotes::set_url(&git, n, u),
-                RefOp::RemoteRename(o, n) => ffwd_core::remotes::rename(&git, o, n),
-                RefOp::RemoteRemove(n) => ffwd_core::remotes::remove(&git, n),
-                RefOp::RemoteFetch(n) => ffwd_core::remotes::fetch(&git, n),
-                RefOp::RemoteTest(n) => {
-                    ffwd_core::remotes::test(&git, n, std::time::Duration::from_secs(30), Default::default())
-                }
-                RefOp::Sync(_) => Err(r::OpError::Failed("internal: a sync runs through start_op".into())),
-                RefOp::TakeSideAll(paths, ours) => {
-                    ffwd_core::conflict::take_side_all(&git, paths, *ours).map_err(r::OpError::Failed)
-                }
-                RefOp::PushTag(rm, t) => r::push_tag(&git, rm, t),
-                RefOp::PushMany(rm, b, t) => r::push_many(&git, rm, b, t),
-                RefOp::DeleteMany(b, t, f) => r::delete_many(&git, b, t, *f),
-                RefOp::DeleteRemoteMany(rm, b, t) => r::delete_remote_many(&git, rm, b, t),
-                RefOp::StashDropMany(v) => ffwd_core::stash::drop_many(&git, v),
-                RefOp::WorktreeRemove(p) => r::remove_worktree(&git, p),
-                RefOp::DeleteRemoteTag(rm, t) => r::delete_remote_tag(&git, rm, t),
-                RefOp::PushBranch(rm, b) => r::push_branch(&git, rm, b),
-                RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(&git, rm, b),
-                RefOp::ApplyPatch(p, three) => ffwd_core::patches::apply(&git, p, *three),
-                RefOp::PrCheckout(remote, n) => ffwd_core::hosting::checkout(&git, remote, *n),
-                RefOp::RebaseInteractive(base, steps) => ffwd_core::rebase::run_plan(&git, base.as_deref(), steps),
-                RefOp::SubUpdate(p) => ffwd_core::submodules::update(&git, p.as_deref()),
-                RefOp::SubAdd(u, p) => ffwd_core::submodules::add(&git, u, p),
-                RefOp::SubMove(p, n) => ffwd_core::submodules::move_to(&git, p, n),
-                RefOp::SubRelative(n) => ffwd_core::submodules::make_relative(&git, n.as_deref()),
-                RefOp::SubAbsolute(n) => ffwd_core::submodules::make_absolute(&git, n),
-                RefOp::ForcePush(p) => ffwd_core::force::push(&git, p),
-                RefOp::UndoHistory(p) => undo::undo(&git, p),
+                RefOp::Aside(inner, aside) => run_aside(&git, inner, *aside, sink),
+                op => run_refop(&git, op),
             })
         });
         let (ok, summary) = match &res {
@@ -466,9 +472,99 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
             (_, _, Some((what, how))) => undo::point(&git, start, &what, how),
             _ => None,
         };
-        sink(Msg::RefOp(res, back.map(Box::new)));
+        // Changes in the way are a question, not a failure.
+        let inner = match op {
+            RefOp::Aside(inner, _) => *inner,
+            op => op,
+        };
+        match res {
+            Err(OpError::InTheWay(w)) if inner.doing().is_some() => sink(Msg::InTheWay(Box::new(inner), w)),
+            res => sink(Msg::RefOp(res, back.map(Box::new))),
+        }
         sink(Msg::InProgress(r::in_progress(&git)));
     });
+}
+
+/// Runs `op` with the uncommitted changes stashed, and says where they are.
+fn run_aside(git: &Git, op: &RefOp, aside: Aside, sink: &Sink) -> Result<String, OpError> {
+    let doing = op.doing().unwrap_or_else(|| op.title());
+    // "Before checking out topic" in the stash list.
+    let doing = doing[..1].to_lowercase() + &doing[1..];
+    let (r, rest) = ffwd_core::autostash::around(git, &doing, aside, || {
+        let r = run_refop(git, op);
+        let ok = r.is_ok();
+        (r, ok)
+    })?;
+    if let Rest::Waiting(id) = &rest {
+        sink(Msg::StashWaits(id.clone()));
+    }
+    match r {
+        Ok(m) => Ok(format!("{m}. {}", rest.sentence())),
+        // Not done and nothing lost, or stopped halfway: the reason says it.
+        Err(e) if matches!(rest, Rest::Back | Rest::Waiting(_)) => Err(e),
+        Err(e) => Err(OpError::Failed(format!("{e}. {}", rest.sentence()))),
+    }
+}
+
+fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
+    use ffwd_core::refops as r;
+    match op {
+        RefOp::Checkout(t) => r::checkout(git, t),
+        RefOp::CreateBranch(n, at, sw) => r::create_branch(git, n, at, *sw),
+        RefOp::Rename(o, n) => r::rename_branch(git, o, n),
+        RefOp::UnsetUpstream(b) => r::unset_upstream(git, b),
+        RefOp::SetUpstream(b, u) => r::set_upstream(git, b, u),
+        RefOp::DeleteBranch(n, f) => r::delete_branch(git, n, *f),
+        RefOp::CreateTag(n, at) => r::create_tag(git, n, at, None),
+        RefOp::DeleteTag(n) => r::delete_tag(git, n),
+        RefOp::Merge(w, m) => r::merge(git, w, *m),
+        RefOp::Rebase(o) => r::rebase(git, o),
+        RefOp::CherryPick(c) => r::cherry_pick(git, c),
+        RefOp::Revert(c) => r::revert(git, c),
+        RefOp::Reset(to, m) => r::reset(git, to, *m),
+        RefOp::Abort(kind) => ffwd_core::conflict::abort_op(git, kind).map_err(r::OpError::Failed),
+        RefOp::StashSave(m, o) => ffwd_core::stash::save(git, m, *o),
+        RefOp::StashFiles(m, p, new) => ffwd_core::stash::save_files(git, m, p, *new),
+        RefOp::StashApply(n, pop) => ffwd_core::stash::apply(git, n, *pop),
+        RefOp::StashDrop(n) => ffwd_core::stash::drop(git, n),
+        RefOp::StashRename(n, m) => ffwd_core::stash::rename(git, n, m),
+        RefOp::RemoteAdd(n, u) => ffwd_core::remotes::add(git, n, u),
+        RefOp::RemoteSetUrl(n, u) => ffwd_core::remotes::set_url(git, n, u),
+        RefOp::RemoteRename(o, n) => ffwd_core::remotes::rename(git, o, n),
+        RefOp::RemoteRemove(n) => ffwd_core::remotes::remove(git, n),
+        RefOp::RemoteFetch(n) => ffwd_core::remotes::fetch(git, n),
+        RefOp::RemoteTest(n) => {
+            ffwd_core::remotes::test(git, n, std::time::Duration::from_secs(30), Default::default())
+        }
+        RefOp::Sync(_) => Err(r::OpError::Failed("internal: a sync runs through start_op".into())),
+        RefOp::TakeSideAll(paths, ours) => {
+            ffwd_core::conflict::take_side_all(git, paths, *ours).map_err(r::OpError::Failed)
+        }
+        RefOp::PushTag(rm, t) => r::push_tag(git, rm, t),
+        RefOp::PushMany(rm, b, t) => r::push_many(git, rm, b, t),
+        RefOp::DeleteMany(b, t, f) => r::delete_many(git, b, t, *f),
+        RefOp::DeleteRemoteMany(rm, b, t) => r::delete_remote_many(git, rm, b, t),
+        RefOp::StashDropMany(v) => ffwd_core::stash::drop_many(git, v),
+        RefOp::WorktreeRemove(p) => r::remove_worktree(git, p),
+        RefOp::DeleteRemoteTag(rm, t) => r::delete_remote_tag(git, rm, t),
+        RefOp::PushBranch(rm, b) => r::push_branch(git, rm, b),
+        RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(git, rm, b),
+        RefOp::ApplyPatch(p, three) => ffwd_core::patches::apply(git, p, *three),
+        RefOp::PrCheckout(remote, n) => ffwd_core::hosting::checkout(git, remote, *n),
+        RefOp::RebaseInteractive(base, steps) => ffwd_core::rebase::run_plan(git, base.as_deref(), steps),
+        RefOp::SubUpdate(p) => ffwd_core::submodules::update(git, p.as_deref()),
+        RefOp::SubAdd(u, p) => ffwd_core::submodules::add(git, u, p),
+        RefOp::SubMove(p, n) => ffwd_core::submodules::move_to(git, p, n),
+        RefOp::SubRelative(n) => ffwd_core::submodules::make_relative(git, n.as_deref()),
+        RefOp::SubAbsolute(n) => ffwd_core::submodules::make_absolute(git, n),
+        RefOp::ForcePush(p) => ffwd_core::force::push(git, p),
+        RefOp::UndoHistory(p) => undo::undo(git, p),
+        RefOp::Aside(..) => Err(OpError::Failed("internal: a stash inside a stash".into())),
+        RefOp::PutBack(id) => match ffwd_core::autostash::put_back(git, id) {
+            rest @ Rest::Stuck(_) => Err(OpError::Failed(rest.sentence())),
+            rest => Ok(rest.sentence()),
+        },
+    }
 }
 
 /// What a Local Changes operation does.
@@ -731,6 +827,7 @@ pub fn start_scoped(path: PathBuf, head_only: bool, stashes: bool, sink: &Sink) 
         if let Ok(s) = refs::status(&g) {
             sink(Msg::Status(s));
         }
+        sink(Msg::InProgress(ffwd_core::refops::in_progress(&g)));
     });
     // Commits to push and to pull, for the marks in the list (FF-33).
     let g = git.clone();

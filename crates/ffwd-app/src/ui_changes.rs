@@ -80,6 +80,10 @@ pub struct Changes {
     pub strip: Rect,
     /// A stopped merge, rebase, cherry-pick or revert.
     pub in_progress: Option<&'static str>,
+    /// Changes from before it wait in the stash with this commit (FF-38).
+    pub stash_waits: Option<String>,
+    /// The same, once the notice offers to put them back.
+    pub stash_offer: Option<String>,
     /// The selected conflicted file's conflicts.
     pub conflict: Option<conflict_view::ConflictView>,
     diff_top: usize,
@@ -125,6 +129,8 @@ impl Default for Changes {
             tops: [0, 0],
             diff: None,
             in_progress: None,
+            stash_waits: None,
+            stash_offer: None,
             conflict: None,
             diff_top: 0,
             strip: Rect::default(),

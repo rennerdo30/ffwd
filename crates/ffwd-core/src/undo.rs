@@ -79,7 +79,10 @@ pub fn undo(git: &Git, p: &Point) -> Result<String, OpError> {
     match run(git, &["reset", "-q", mode, &p.before]) {
         Ok(_) if p.redo => Ok(format!("Redone: {}", p.what)),
         Ok(_) => Ok(format!("Undone: {}", p.what)),
-        Err(OpError::Failed(m)) if m.contains("not uptodate") || m.contains("would be overwritten") => {
+        Err(e)
+            if matches!(e, OpError::InTheWay(_))
+                || ["not uptodate", "would be overwritten"].iter().any(|w| e.to_string().contains(w)) =>
+        {
             fail("you have changes in files this would touch: commit or stash them first".into())
         }
         Err(e) => Err(e),

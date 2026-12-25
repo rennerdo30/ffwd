@@ -4,6 +4,7 @@
 //! reports progress lines and returns a typed outcome with the command and
 //! its duration (the start of the operation log, FF-13).
 
+use crate::autostash::{self, Aside, Rest};
 use crate::git::{Git, GitError};
 use std::io::Read;
 use std::sync::Arc;
@@ -193,6 +194,40 @@ pub fn run(git: &Git, op: Op, cancel: Arc<AtomicBool>, mut progress: impl FnMut(
     let ok = status.as_ref().is_ok_and(|s| s.success()) && !cancelled;
     let summary = if cancelled { format!("{} cancelled", op.name()) } else { summarize(op, ok, &output) };
     Outcome { op, ok, summary, command, output, ms: t.elapsed().as_secs_f64() * 1000.0, cancelled }
+}
+
+/// `run`, with the uncommitted changes stashed meanwhile (FF-38). Also says
+/// where they are afterwards.
+pub fn run_aside(
+    git: &Git,
+    op: Op,
+    aside: Aside,
+    cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(String),
+) -> (Outcome, Rest) {
+    let t = Instant::now();
+    progress("stashing your changes".into());
+    let done = autostash::around(git, &op.verb().to_lowercase(), aside, || {
+        let o = run(git, op, cancel, progress);
+        let ok = o.ok;
+        (o, ok)
+    });
+    let ms = || t.elapsed().as_secs_f64() * 1000.0;
+    match done {
+        Ok((mut o, rest)) => {
+            // After a plain failure the changes are back: no news.
+            if o.ok || rest != Rest::Back {
+                o.summary = format!("{}. {}", o.summary, rest.sentence());
+            }
+            o.ms = ms();
+            (o, rest)
+        }
+        Err(e) => {
+            let summary = format!("{} failed: {e}", op.name());
+            let (command, output) = (String::new(), String::new());
+            (Outcome { op, ok: false, summary, command, output, ms: ms(), cancelled: false }, Rest::Back)
+        }
+    }
 }
 
 /// A short, human line from git's output.

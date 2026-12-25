@@ -112,7 +112,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 |---|---|---|
 | Stash, apply, pop, drop (several), rename | **Built** | Pick several stashes in the sidebar to drop them at once; each is kept as a backup |
 | Partial stash (selected files); snapshot to a stash | Partial | Stash one or several files from their menu in Local Changes; everything else stays, also what is staged. Snapshots come later |
-| Stash and re-apply on pull, checkout and track | M1 | |
+| Stash and re-apply on pull, checkout and track | **Built** | Also for merge, rebase, cherry-pick and revert. Asks when changes are in the way and names them; staged changes stay staged |
 | Separate sidebar section; recent stashes in a toolbar dropdown | Partial | The sidebar section is built |
 | Save a stash as a patch | M2 | |
 
