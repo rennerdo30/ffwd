@@ -326,6 +326,8 @@ pub struct Palette {
 const CMD_FETCH: &str = "Fetch all remotes";
 const CMD_PULL: &str = "Pull";
 const CMD_PUSH: &str = "Push";
+const CMD_FORCE_PUSH: &str = "Force push: replace the remote branch…";
+const CMD_UNDO: &str = "Undo the last merge, rebase or reset";
 const CMD_OPEN: &str = "Open repository…";
 const CMD_CLOSE: &str = "Close tab";
 const CMD_REOPEN: &str = "Reopen closed tab";
@@ -365,49 +367,13 @@ fn op_action(op: Op) -> TopAction {
     }
 }
 
-/// Commands that work today; the rest of COMMANDS are listed so the
-/// palette shows the plan, and say so when chosen.
-const WORKING: &[&str] = &[
-    CMD_SEARCH,
-    CMD_ACTIONS,
-    CMD_BRANCH,
-    CMD_TAG,
-    CMD_PICK,
-    CMD_REVERT,
-    CMD_STASH,
-    CMD_PATCH_UNSTAGED,
-    CMD_PATCH_STAGED,
-    CMD_APPLY_CLIP,
-    CMD_APPLY_FILE,
-    CMD_CREATE_PR,
-    CMD_REFLOG,
-    CMD_AI_COMMIT,
-    CMD_CLONE,
-    CMD_INIT,
-    CMD_CANCEL_CLONE,
-    CMD_SCOPE,
-    CMD_ADD_SUBMODULE,
-    CMD_ACTIVITY,
-    CMD_REBASE_I,
-    CMD_ADD_REMOTE,
-    CMD_CANCEL_OP,
-    CMD_SETTINGS,
-    CMD_AGENTS,
-    CMD_FETCH,
-    CMD_PULL,
-    CMD_PUSH,
-    CMD_OPEN,
-    CMD_CLOSE,
-    CMD_REOPEN,
-    CMD_UPDATES,
-    LAYOUT_BELOW,
-    LAYOUT_BESIDE,
-];
-
+/// The palette's commands with their shortcuts. Only what works is listed.
 const COMMANDS: &[(&str, &str)] = &[
     (CMD_FETCH, "Ctrl Shift F"),
     (CMD_PULL, "Ctrl Shift L"),
     (CMD_PUSH, "Ctrl Shift K"),
+    (CMD_FORCE_PUSH, ""),
+    (CMD_UNDO, "Ctrl Z"),
     (CMD_OPEN, "Ctrl O"),
     (CMD_CLOSE, "Ctrl W"),
     (CMD_REOPEN, "Ctrl Shift T"),
@@ -438,12 +404,6 @@ const COMMANDS: &[(&str, &str)] = &[
     (CMD_ACTIVITY, ""),
     (CMD_ADD_REMOTE, ""),
     (CMD_CANCEL_OP, ""),
-    ("Open file history", ""),
-    ("Blame file", ""),
-    ("AI: Explain this commit", "Ctrl I"),
-    ("AI: Draft commit message", "Ctrl Shift I"),
-    ("AI: Review branch against main", ""),
-    ("Settings: AI endpoint", ""),
     (LAYOUT_BELOW, ""),
     (LAYOUT_BESIDE, ""),
 ];
@@ -475,6 +435,8 @@ pub struct RepoState {
     /// Refs and stashes picked for a batch (FF-36): Ctrl+click, Shift+click
     /// or the menu's "Select for several". Item keys.
     pub(super) side_multi: std::collections::BTreeSet<String>,
+    /// The way back from the last history operation (FF-72).
+    pub(super) undo_point: Option<Box<ffwd_core::undo::Point>>,
     side_top: usize,
     pub status: Option<StatusSummary>,
     pub log_done: bool,
@@ -583,7 +545,11 @@ enum TopAction {
 pub enum NoticeAct {
     InstallUpdate,
     Discard,
+    /// Bring back what a discard removed.
     Undo,
+    /// Take the last merge, rebase or reset back (FF-72), or redo it.
+    UndoHistory,
+    RedoHistory,
 }
 
 impl NoticeAct {
@@ -591,7 +557,8 @@ impl NoticeAct {
         match self {
             NoticeAct::InstallUpdate => ("Install update", Glyph::Update),
             NoticeAct::Discard => ("Discard", Glyph::Trash),
-            NoticeAct::Undo => ("Undo", Glyph::Undo),
+            NoticeAct::Undo | NoticeAct::UndoHistory => ("Undo", Glyph::Undo),
+            NoticeAct::RedoHistory => ("Redo", Glyph::Undo),
         }
     }
 }
@@ -1196,6 +1163,7 @@ impl Ui {
         let side_sel = std::mem::take(&mut self.r.side_sel);
         // Refs picked for a batch stay picked across the reload (FF-36).
         let side_multi = std::mem::take(&mut self.r.side_multi);
+        let undo_point = self.r.undo_point.take();
         self.r = RepoState {
             repo_name: name,
             git,
@@ -1209,6 +1177,7 @@ impl Ui {
             activity_view,
             reflog_view,
             side_multi,
+            undo_point,
             ..Default::default()
         };
         self.notice = notice;
@@ -1615,6 +1584,7 @@ impl Ui {
         self.r.top = self.r.top.min(self.max_top());
         // The message wraps differently at the new width.
         self.details_head_h = self.details_head().h;
+        self.measure_dialog();
         self.damage.full = true;
     }
 
@@ -1826,6 +1796,11 @@ impl Ui {
                         ],
                     }));
                 }
+                // A rewritten branch, or somebody else's commits: find out
+                // which, and offer what fits (FF-71).
+                if out.op == Op::Push && !out.ok && ffwd_core::force::rejected(&out.output) {
+                    self.ask_force_push(false);
+                }
                 // Refs, status and history changed: load them again.
                 if out.ok {
                     self.reload_current();
@@ -1851,7 +1826,8 @@ impl Ui {
             Msg::ChangesOp { commit, result } => self.on_changes_op(commit, result),
             Msg::LastMessage(m) => self.on_last_message(m),
             Msg::Discarded(b) => self.r.changes.undo.push(b),
-            Msg::RefOp(r) => self.on_refop(r),
+            Msg::RefOp(r, back) => self.on_refop(r, back),
+            Msg::ForcePlan { asked, result } => self.on_force_plan(asked, result),
             Msg::SearchBatch { seq, ids, done } => self.on_search_batch(seq, ids, done),
             Msg::InProgress(k) => {
                 if self.r.changes.in_progress != k {
@@ -2068,6 +2044,7 @@ impl Ui {
             NoticeAct::InstallUpdate => self.request_update_install(),
             NoticeAct::Discard => self.discard_now(),
             NoticeAct::Undo => self.undo_discard_now(),
+            NoticeAct::UndoHistory | NoticeAct::RedoHistory => self.undo_history(),
         }
     }
 
@@ -2360,6 +2337,7 @@ impl Ui {
             Key::CtrlShift('r') if !self.r.changes_view => return self.rebase_from_selection(),
             Key::Ctrl('b') if !self.r.changes_view => return self.selected_commit_command(CMD_BRANCH),
             Key::CtrlShift('g') if !self.r.changes_view => return self.selected_commit_command(CMD_TAG),
+            Key::Ctrl('z') if self.history_shown() && self.palette.is_none() => return self.undo_history(),
             Key::Ctrl(_) | Key::CtrlShift(_) | Key::NextTab | Key::PrevTab => return,
             _ => {}
         }
@@ -2843,10 +2821,11 @@ impl Ui {
         for (c, keys) in COMMANDS {
             if let Some(sc) = fuzzy(&q, c) {
                 scored.push((
-                    sc - if WORKING.contains(c) { 2 } else { 6 },
+                    // Branches and commits with the same match come first.
+                    sc - 2,
                     PItem {
                         label: c.to_string(),
-                        hint: if WORKING.contains(c) { keys.to_string() } else { "planned".into() },
+                        hint: keys.to_string(),
                         kind: RefKind::Head,
                         action: PAction::Command(c),
                     },
@@ -3218,6 +3197,8 @@ impl Ui {
             CMD_FETCH => self.start_op(Op::Fetch),
             CMD_PULL => self.start_op(Op::Pull),
             CMD_PUSH => self.start_op(Op::Push),
+            CMD_FORCE_PUSH => self.ask_force_push(true),
+            CMD_UNDO => self.undo_history(),
             CMD_OPEN => self.open_repo_picker(),
             CMD_CLOSE => self.close_tab(self.cur_tab),
             CMD_REOPEN => self.reopen_closed_tab(),
@@ -3279,10 +3260,7 @@ impl Ui {
             CMD_CANCEL_OP => self.set_notice("Nothing is running.".into()),
             LAYOUT_BELOW => self.set_layout(DetailsLayout::Below),
             LAYOUT_BESIDE => self.set_layout(DetailsLayout::Beside),
-            c if c.starts_with("AI:") || c.starts_with("Settings: AI") => self.set_notice(
-                "AI needs an endpoint: set [ai] endpoint in settings.toml (Ollama, LM Studio, OpenAI-compatible). The AI features come next (FF-12).".into(),
-            ),
-            c => self.set_notice(format!("“{c}” is planned for the daily-driver milestone (FF-12) and not built yet.")),
+            c => debug_assert!(false, "the palette lists {c}, which nothing handles"),
         }
     }
 
@@ -5405,6 +5383,20 @@ pub fn tint(c: u32) -> u32 {
     ffwd_render::mix(BG_PANEL(), c, 46)
 }
 
+/// Wraps text whose line breaks count; an empty line stays one.
+fn wrap_text(te: &mut TextEngine, f: FontId, size: f32, text: &str, maxw: f32) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.split('\n') {
+        let rows = wrap(te, f, size, line, maxw);
+        if rows.is_empty() {
+            out.push(String::new());
+        } else {
+            out.extend(rows);
+        }
+    }
+    out
+}
+
 fn wrap(te: &mut TextEngine, f: FontId, size: f32, text: &str, maxw: f32) -> Vec<String> {
     let mut out = Vec::new();
     let mut line = String::new();
@@ -5482,6 +5474,9 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
 #[cfg(test)]
 #[path = "ui_repaint_tests.rs"]
 mod repaint_tests;
+#[cfg(test)]
+#[path = "ui_rewrite_tests.rs"]
+mod rewrite_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

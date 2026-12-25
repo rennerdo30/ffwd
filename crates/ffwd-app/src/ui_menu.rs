@@ -47,6 +47,8 @@ pub enum MenuAct {
     CopyPatch(PatchSrc),
     /// `gh pr create --web` for the current branch.
     CreatePr,
+    /// Look up what a forced push would replace, then ask (FF-71).
+    ForcePush,
     /// Select a commit in the history view.
     ShowCommit(String),
     /// The history's scope (true: the current branch only) and whether
@@ -194,6 +196,8 @@ pub enum DialogKind {
 
 pub struct Dialog {
     pub kind: DialogKind,
+    /// Rows a question's text takes: the dialog is as tall as its text.
+    pub rows: usize,
     pub sel: usize,
     pub error: Option<String>,
     pub busy: bool,
@@ -206,6 +210,39 @@ pub enum DHit {
     Toggle,
     Choice(usize),
     Cancel,
+}
+
+/// Space between a dialog's edge and its content.
+const DIALOG_PAD: f32 = 22.0;
+
+/// The question before a remote branch is replaced: what goes, and how much
+/// of it lives on in the rewritten branch.
+fn force_ask(p: Box<ffwd_core::force::Plan>) -> Ask {
+    const NAMED: usize = 3;
+    let n = p.count;
+    let commits = if n == 1 { "1 commit".to_string() } else { format!("{n} commits") };
+    let mut text = format!("Replacing takes {commits} off {}.", p.shown);
+    let changed: Vec<&ffwd_core::force::Gone> = p.gone.iter().filter(|g| !g.rewritten).collect();
+    if changed.is_empty() && p.gone.len() == n {
+        text.push_str(" Your branch holds the same changes in new commits.");
+    } else {
+        text.push_str("\n\nChanged or dropped in your branch:");
+        for g in changed.iter().take(NAMED) {
+            text.push_str(&format!("\n{}  {}: {}", g.short, g.author, g.subject));
+        }
+        let more = changed.len().saturating_sub(NAMED) + (n - p.gone.len());
+        if more > 0 {
+            text.push_str(&format!("\nand {more} more"));
+        }
+    }
+    text.push('\n');
+    if p.is_default {
+        text.push_str("\nThis is the default branch: others have probably built on it.");
+    }
+    text.push_str("\nIf anyone pushes in the meantime, nothing is replaced.");
+    let title = format!("Replace {}?", p.shown);
+    let choices = vec![(format!("Replace {}", p.shown), RefOp::ForcePush(p), true)];
+    Ask { title, text, choices }
 }
 
 fn item(label: impl Into<String>, act: MenuAct) -> MenuItem {
@@ -739,7 +776,7 @@ impl Ui {
         Ask {
             title: format!("Rebase {head} onto {what}?"),
             text: format!(
-                "{head}'s own commits are rewritten on top of {what}. The old tip is kept as a backup ref (refs/ffwd/backup/…). Don't rebase commits others already pulled."
+                "{head}'s own commits are rewritten on top of {what}. Undo brings the old ones back. Don't rebase commits others already pulled."
             ),
             choices: vec![(format!("Rebase {head}"), RefOp::Rebase(target.into()), false)],
         }
@@ -748,7 +785,7 @@ impl Ui {
     pub(super) fn reset_ask(&self, sha: &str, short: &str, head: &str) -> Ask {
         Ask {
             title: format!("Reset {head} to {short}?"),
-            text: "Soft keeps every change staged. Mixed keeps them as unstaged changes. Hard throws away staged and unstaged changes too. The current tip is kept as a backup ref first, so the commits can be restored.".into(),
+            text: "Soft keeps every change staged. Mixed keeps them as unstaged changes. Hard throws away staged and unstaged changes too. Undo brings the commits back, but not what Hard threw away.".into(),
             choices: vec![
                 ("Mixed".into(), RefOp::Reset(sha.into(), ResetMode::Mixed), false),
                 ("Soft".into(), RefOp::Reset(sha.into(), ResetMode::Soft), false),
@@ -857,6 +894,7 @@ impl Ui {
             }
             Some(MenuAct::CopyPatch(src)) => self.make_patch(src, None),
             Some(MenuAct::CreatePr) => self.create_pr(),
+            Some(MenuAct::ForcePush) => self.ask_force_push(true),
             Some(MenuAct::ShowCommit(sha)) => {
                 if let Some(&row) = ffwd_core::Oid::from_hex(sha.as_bytes()).and_then(|id| self.r.by_id.get(&id)) {
                     self.leave_reflog();
@@ -966,8 +1004,19 @@ impl Ui {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
-        self.dialog = Some(Dialog { kind, sel: 0, error: None, busy: false, hits: Vec::new() });
+        self.dialog = Some(Dialog { kind, rows: 0, sel: 0, error: None, busy: false, hits: Vec::new() });
+        self.measure_dialog();
         self.damage.full = true;
+    }
+
+    /// Counts the rows of an open question's text at the current size.
+    pub(super) fn measure_dialog(&mut self) {
+        let inner = self.dialog_rect().w as f32 - 2.0 * self.pf(DIALOG_PAD);
+        let (ui, size) = (self.f.ui, self.pf(12.5));
+        let Some(d) = &mut self.dialog else { return };
+        if let DialogKind::Ask(a) = &d.kind {
+            d.rows = super::wrap_text(&mut self.te, ui, size, &a.text, inner).len();
+        }
     }
 
     pub(super) fn close_dialog(&mut self) {
@@ -992,7 +1041,11 @@ impl Ui {
                 ..
             }) => self.px(250.0),
             Some(DialogKind::Name { .. }) => self.px(210.0),
-            _ => self.px(230.0),
+            // Title, text, room for an error, buttons.
+            _ => {
+                let rows = self.dialog.as_ref().map_or(0, |d| d.rows) as f32;
+                self.px(62.0 + rows * 18.0 + 78.0).min(self.h as i32 - self.px(20.0))
+            }
         };
         Rect::new((self.w as i32 - w) / 2, (self.h as i32 - h) / 3, w, h)
     }
@@ -1591,11 +1644,71 @@ impl Ui {
         crate::work::refop(g, op, &sink);
     }
 
-    pub(super) fn on_refop(&mut self, r: Result<String, OpError>) {
+    /// Starts looking up what a forced push would replace (FF-71). `asked`:
+    /// the user chose it; otherwise a normal push was just refused.
+    pub(super) fn ask_force_push(&mut self, asked: bool) {
+        let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
+        let sink = (self.sinks)(t.id);
+        self.set_notice(if asked {
+            "Comparing with the remote…".into()
+        } else {
+            "The remote has commits your branch lacks. Comparing…".into()
+        });
+        crate::work::force_plan(g, asked, &sink);
+    }
+
+    pub(super) fn on_force_plan(&mut self, asked: bool, r: Result<ffwd_core::force::Verdict, String>) {
+        use ffwd_core::force::Verdict;
+        use ffwd_core::ops::Op;
+        match r {
+            Err(e) => self.set_notice(format!("Could not compare with the remote: {e}")),
+            Ok(Verdict::NotNeeded { shown }) => self.set_notice(if asked {
+                format!("A normal push is enough: your branch has everything on {shown}")
+            } else {
+                format!("Your branch has everything on {shown} again: push once more")
+            }),
+            Ok(Verdict::Unseen { shown, count }) => {
+                self.set_notice(format!("Nothing was pushed: {shown} has commits you do not have"));
+                let what = if count == 1 { "a commit that was" } else { "commits that were" };
+                self.open_dialog(DialogKind::Ask(Ask {
+                    title: format!("{shown} has work you do not have"),
+                    text: format!(
+                        "It has {what} never part of your branch, so replacing it would lose somebody's work. Bring it in first, then push. Merge makes a merge commit; rebase replays your commits on top."
+                    ),
+                    choices: vec![
+                        ("Pull and merge".into(), RefOp::Sync(Op::PullMerge), false),
+                        ("Pull and rebase".into(), RefOp::Sync(Op::PullRebase), false),
+                    ],
+                }));
+            }
+            Ok(Verdict::Replace(p)) => {
+                self.set_notice(format!("Nothing was pushed yet: {} still has the old commits", p.shown));
+                let ask = force_ask(p);
+                self.open_dialog(DialogKind::Ask(ask));
+            }
+        }
+    }
+
+    /// Takes the last merge, rebase, cherry-pick, revert or reset back, or
+    /// redoes it (FF-72).
+    pub(super) fn undo_history(&mut self) {
+        match self.r.undo_point.clone() {
+            Some(p) => self.run_refop(RefOp::UndoHistory(p)),
+            None => self.set_notice("Nothing to undo here. The Reflog shows where the branch has been.".into()),
+        }
+    }
+
+    pub(super) fn on_refop(&mut self, r: Result<String, OpError>, back: Option<Box<ffwd_core::undo::Point>>) {
         match r {
             Ok(m) => {
                 self.close_dialog();
-                self.set_notice(m);
+                match &back {
+                    Some(p) if p.redo => self.set_notice_with(m, super::NoticeAct::RedoHistory),
+                    Some(_) => self.set_notice_with(m, super::NoticeAct::UndoHistory),
+                    None => self.set_notice(m),
+                }
+                // Undo is for the last operation only.
+                self.r.undo_point = back;
                 self.reload_current();
             }
             Err(OpError::NotMerged { branch, tip }) => {
@@ -1654,6 +1767,14 @@ impl Ui {
         let repo = self.top_buttons.iter().find(|b| b.1 == TopAction::Repo).map(|b| b.0);
         if repo.is_some_and(|r| r.contains(x, y)) && !self.tabs.is_empty() {
             let items = self.tab_menu(self.cur_tab);
+            return self.open_menu(x, y, items);
+        }
+        let push = self.top_buttons.iter().find(|b| b.1 == TopAction::Push).map(|b| b.0);
+        if push.is_some_and(|r| r.contains(x, y)) && !self.tabs.is_empty() {
+            let items = vec![
+                item("Push", MenuAct::Run(RefOp::Sync(ffwd_core::ops::Op::Push))),
+                danger("Replace the remote branch…", MenuAct::ForcePush),
+            ];
             return self.open_menu(x, y, items);
         }
         // Never a menu for something another view covers.
@@ -1820,12 +1941,13 @@ impl Ui {
     }
 
     pub(super) fn paint_dialog(&mut self, cv: &mut Canvas) {
-        let Some(mut d) = self.dialog.take() else { return };
+        // Before the dialog is taken out: its size depends on it.
         let r = self.dialog_rect();
+        let Some(mut d) = self.dialog.take() else { return };
         let old = cv.set_clip(cv.clip().intersect(r));
         cv.round_border(r, self.pf(12.0), BORDER_STRONG(), BG_FLOAT());
         let (ui, semi) = (self.f.ui, self.f.semi);
-        let pad = self.px(22.0);
+        let pad = self.px(DIALOG_PAD);
         let x0 = (r.x + pad) as f32;
         let inner = (r.w - 2 * pad) as f32;
         let mut hits = Vec::new();
@@ -1886,7 +2008,7 @@ impl Ui {
         let mut y = r.y as f32 + self.pf(62.0);
         if !text.is_empty() {
             let size = self.pf(12.5);
-            for l in wrap(&mut self.te, ui, size, &text, inner) {
+            for l in super::wrap_text(&mut self.te, ui, size, &text, inner) {
                 self.te.draw(cv, ui, self.pf(12.5), x0, y, &l, TEXT_2(), inner);
                 y += self.pf(18.0);
             }

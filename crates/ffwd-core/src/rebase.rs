@@ -143,11 +143,7 @@ pub fn run_plan(git: &Git, base: Option<&str>, steps: &[Step]) -> R {
     crate::git::note(&args, out.status.code(), &out.stderr, t);
     let _ = std::fs::remove_dir_all(&dir);
     if out.status.success() {
-        return Ok(format!(
-            "Rebased {} commit{}. The old tip is kept as {backup}",
-            steps.len(),
-            if steps.len() == 1 { "" } else { "s" }
-        ));
+        return Ok(format!("Rebased {} commit{}", steps.len(), if steps.len() == 1 { "" } else { "s" }));
     }
     if let Some(c) = conflicts(git, "git rebase --abort") {
         return Err(c);
@@ -208,8 +204,10 @@ mod tests {
         steps.swap(1, 2); // four, two, three
         steps[0].action = Action::Reword("four, reworded".into());
         steps[2].action = Action::Fixup;
-        let msg = run_plan(&g, base.as_deref(), &steps).unwrap();
-        assert!(msg.contains("refs/ffwd/backup/rebase-i-"), "{msg}");
+        let old = g.output(&["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(run_plan(&g, base.as_deref(), &steps).unwrap(), "Rebased 3 commits");
+        let kept = g.output(&["for-each-ref", "--format=%(objectname)", "refs/ffwd/backup/rebase-i-*"]).unwrap();
+        assert_eq!(kept, old, "the old tip is kept");
         assert_eq!(subjects(&g), ["two", "four, reworded", "one"]);
         for f in ["a", "b", "c", "d"] {
             assert!(dir.join(f).exists(), "{f} is kept");

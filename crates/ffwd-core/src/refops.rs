@@ -376,9 +376,9 @@ pub fn merge(git: &Git, what: &str, mode: MergeMode) -> R {
 
 /// Rebases the current branch onto `onto`. A backup ref keeps the old tip.
 pub fn rebase(git: &Git, onto: &str) -> R {
-    let backup = backup_head(git, "rebase")?;
+    backup_head(git, "rebase")?;
     match run(git, &["rebase", onto]) {
-        Ok(_) => Ok(format!("Rebased onto {onto}. The old tip is kept as {backup}")),
+        Ok(_) => Ok(format!("Rebased onto {onto}")),
         Err(e) => Err(conflicts(git, "git rebase --abort").unwrap_or(e)),
     }
 }
@@ -408,7 +408,7 @@ pub enum ResetMode {
 }
 
 /// Saves HEAD as `refs/ffwd/backup/<what>-<time>` and returns that name.
-fn backup_head(git: &Git, what: &str) -> Result<String, OpError> {
+pub(crate) fn backup_head(git: &Git, what: &str) -> Result<String, OpError> {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let name = format!("refs/ffwd/backup/{what}-{secs}");
     run(git, &["update-ref", &name, "HEAD"])?;
@@ -417,14 +417,14 @@ fn backup_head(git: &Git, what: &str) -> Result<String, OpError> {
 
 /// Resets the current branch to `to`. HEAD is saved first.
 pub fn reset(git: &Git, to: &str, mode: ResetMode) -> R {
-    let backup = backup_head(git, "reset")?;
+    backup_head(git, "reset")?;
     let flag = match mode {
         ResetMode::Soft => "--soft",
         ResetMode::Mixed => "--mixed",
         ResetMode::Hard => "--hard",
     };
     run(git, &["reset", "-q", flag, to])?;
-    Ok(format!("Reset to {} ({}). Undo with: git reset --hard {backup}", short(git, to), &flag[2..]))
+    Ok(format!("Reset to {} ({})", short(git, to), &flag[2..]))
 }
 
 /// An operation that stopped in the middle (merge, rebase, cherry-pick,
@@ -537,8 +537,13 @@ mod tests {
         commit(&dir, &g, "m.txt", "m\n", "main work");
         checkout(&g, "topic").unwrap();
         commit(&dir, &g, "t2.txt", "t2\n", "more topic");
-        let r = rebase(&g, "main").unwrap();
-        assert!(r.contains("refs/ffwd/backup/rebase-"), "{r}");
+        let kept = |what: &str| {
+            let args = ["for-each-ref", "--format=%(objectname)", &format!("refs/ffwd/backup/{what}-*")];
+            String::from_utf8(g.output(&args).unwrap()).unwrap()
+        };
+        let old = String::from_utf8(g.output(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+        rebase(&g, "main").unwrap();
+        assert_eq!(kept("rebase"), old, "the old tip is kept");
         checkout(&g, "main").unwrap();
         assert!(merge(&g, "topic", MergeMode::NoFastForward).unwrap().starts_with("Merged"));
         // Cherry-pick and revert.
@@ -551,12 +556,9 @@ mod tests {
         revert(&g, "HEAD").unwrap();
         assert!(!dir.join("s.txt").exists());
         // Hard reset keeps a backup that brings everything back.
-        let before = String::from_utf8(g.output(&["rev-parse", "HEAD"]).unwrap()).unwrap().trim().to_string();
-        let msg = reset(&g, "HEAD~2", ResetMode::Hard).unwrap();
-        let backup = msg.rsplit(' ').next().unwrap().to_string();
-        assert!(backup.starts_with("refs/ffwd/backup/reset-"), "{msg}");
-        let saved = String::from_utf8(g.output(&["rev-parse", &backup]).unwrap()).unwrap().trim().to_string();
-        assert_eq!(saved, before);
+        let before = String::from_utf8(g.output(&["rev-parse", "HEAD"]).unwrap()).unwrap();
+        reset(&g, "HEAD~2", ResetMode::Hard).unwrap();
+        assert_eq!(kept("reset"), before);
         assert_eq!(in_progress(&g), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
