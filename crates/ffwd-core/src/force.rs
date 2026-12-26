@@ -66,8 +66,7 @@ pub fn rejected(output: &str) -> bool {
 
 /// Fetches the remote branch, then compares it with the current branch.
 pub fn plan(git: &Git) -> Result<Verdict, OpError> {
-    let branch = run(git, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map_err(|_| OpError::Failed("no branch is checked out".into()))?;
+    let branch = crate::push::current(git)?;
     let head_ref = format!("refs/heads/{branch}");
     let format = "--format=%(push)%1f%(push:remotename)%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)";
     let out = run(git, &["for-each-ref", format, &head_ref])?;
@@ -210,6 +209,18 @@ mod tests {
             Verdict::Replace(p) => p,
             other => panic!("expected a plan, got {other:?}"),
         }
+    }
+
+    /// A tag with the branch's name does not get in the way.
+    #[test]
+    fn a_branch_with_the_name_of_a_tag() {
+        let (base, _, a, _b) = hub("tag");
+        a.output(&["tag", "topic"]).unwrap();
+        a.output(&["commit", "-q", "--amend", "-m", "add two, better"]).unwrap();
+        let p = replace(plan(&a).unwrap());
+        assert_eq!((p.branch.as_str(), p.count), ("topic", 1));
+        push(&a, &p).unwrap();
+        clean(&base);
     }
 
     /// An amended and rebased branch: the plan names what goes, says which

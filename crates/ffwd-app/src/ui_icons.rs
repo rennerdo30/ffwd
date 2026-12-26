@@ -389,13 +389,14 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             R::RemoteSetUrl(..) => Glyph::Link,
             R::RemoteFetch(_) => Glyph::Fetch,
             R::RemoteTest(_) => Glyph::Check,
-            R::Sync(o) => match o {
+            R::Sync(o) => match o.button() {
                 ffwd_core::ops::Op::Fetch => Glyph::Fetch,
                 ffwd_core::ops::Op::Push => Glyph::Push,
                 _ => Glyph::Pull,
             },
             R::TakeSideAll(..) => Glyph::Check,
-            R::PushTag(..) | R::PushBranch(..) | R::PushMany(..) => Glyph::Push,
+            R::PushTag(..) | R::PushBranch(..) | R::PushMany(..) | R::PushTo(..) | R::PushEverywhere(..) => Glyph::Push,
+            R::FastForward(_) => Glyph::Pull,
             R::ApplyPatch(..) => Glyph::Patch,
             R::SubUpdate(_) => Glyph::Fetch,
             R::SubAdd(..) => Glyph::Plus,
@@ -413,6 +414,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             N::StashSave | N::StashFiles { .. } => Glyph::Stash,
             N::AddRemoteUrl | N::AddRemoteName { .. } | N::AddSubmoduleUrl | N::AddSubmodulePath { .. } => Glyph::Plus,
             N::RemoteUrl { .. } | N::SetUpstream { .. } => Glyph::Link,
+            N::PushTo { .. } => Glyph::Push,
             N::MoveSubmodule { .. } => Glyph::Folder,
             N::CloneUrl | N::CloneDest { .. } => Glyph::Fetch,
             N::InitDir => Glyph::Plus,
@@ -452,7 +454,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::TabColor(_, None) => Some(Glyph::Close),
         M::DiffShowWs(_) => Some(Glyph::Text),
         M::PickFiles(v) if v.is_empty() => Some(Glyph::Close),
-        M::CompareMark(_) | M::SidePick(_) | M::SidePickAll(_) | M::PickFiles(_) | M::PickAllFiles => {
+        M::CompareMark(_) | M::SidePick(_) | M::SidePickAll(_) | M::PickStale | M::PickFiles(_) | M::PickAllFiles => {
             Some(Glyph::Check)
         }
         M::SidePickClear => Some(Glyph::Close),

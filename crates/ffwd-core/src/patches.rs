@@ -3,14 +3,19 @@
 //! working tree (like `git apply`); the 3-way fallback leaves conflict
 //! markers for Local Changes, never a half-applied file without them.
 
+use crate::diff::{FileChange, on_disk};
 use crate::git::Git;
+use crate::log::Oid;
 use crate::refops::{OpError, run};
 
 /// The most patch text ffwd reads or writes at once.
 pub const MAX_PATCH: usize = 32 << 20;
 
 fn text(git: &Git, args: &[&str]) -> Result<String, String> {
-    let out = git.run_with(args, None, &[], MAX_PATCH).map_err(|e| e.to_string())?;
+    bounded(git.run_with(args, None, &[], MAX_PATCH).map_err(|e| e.to_string())?)
+}
+
+fn bounded(out: Vec<u8>) -> Result<String, String> {
     if out.len() >= MAX_PATCH {
         return Err("The patch is larger than 32 MB".into());
     }
@@ -29,6 +34,23 @@ pub fn commit_file_patch(git: &Git, sha: &str, path: &str) -> Result<String, Str
         return Err(format!("The commit does not change {path}"));
     }
     Ok(p)
+}
+
+/// One file of a comparison (`diff::compare`).
+pub fn compare_patch(git: &Git, a: Oid, b: Option<Oid>, file: &FileChange) -> Result<String, String> {
+    let (sa, sb) = (a.to_string(), b.map(|b| b.to_string()));
+    let mut args = vec!["diff", "--binary", "--no-color", "--no-ext-diff", "-M"];
+    match &sb {
+        Some(b) => {
+            args.extend([sa.as_str(), b, "--"]);
+            args.extend(file.old_path.as_deref());
+            args.push(&file.path);
+        }
+        None => args.extend(on_disk(&sa, file)),
+    }
+    // Exit code 1 of `--no-index` means "differs".
+    let out = git.run_with(&args, None, &[1], MAX_PATCH).map_err(|e| e.to_string())?;
+    bounded(out)
 }
 
 /// A stash's changes (`git stash show -p`).

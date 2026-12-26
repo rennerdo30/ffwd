@@ -88,7 +88,10 @@ pub enum MenuAct {
     OpenFileAt(PathBuf, u32),
     /// Compare commits (FF-33): mark one, then compare another with it.
     CompareMark(ffwd_core::Oid),
-    Compare(ffwd_core::Oid, ffwd_core::Oid),
+    /// From a commit to another, or to the working tree (`None`).
+    Compare(ffwd_core::Oid, Option<ffwd_core::Oid>),
+    /// Pick the branches that are merged or gone on the remote (FF-36).
+    PickStale,
     /// Local Changes, on the selected file (FF-57): stage or unstage,
     /// discard (asks first), add to .gitignore.
     StageToggle(bool),
@@ -177,6 +180,12 @@ pub enum NameAct {
         branch: String,
         current: String,
     },
+    /// Push `branch` to a remote branch of any name (FF-39); the field
+    /// starts with `current`. The toggle: track it from now on.
+    PushTo {
+        branch: String,
+        current: String,
+    },
     /// Add a submodule: its URL, then its folder.
     AddSubmoduleUrl,
     AddSubmodulePath {
@@ -247,6 +256,16 @@ pub enum DHit {
     Toggle,
     Choice(usize),
     Cancel,
+}
+
+/// Names for a sentence: the first ones, and how many more.
+fn named_refs(v: &[String]) -> String {
+    const NAMED: usize = 12;
+    let mut s = v.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    if v.len() > NAMED {
+        s += &format!(" and {} more", v.len() - NAMED);
+    }
+    s
 }
 
 /// Space between a dialog's edge and its content.
@@ -372,17 +391,18 @@ impl Ui {
             };
             v.push(item(what, MenuAct::OpenUrl(url.clone())));
         }
-        // Compare (FF-33): mark this one, or compare with the marked one.
+        // Compare (FF-33): with the files on disk, or with a marked commit.
         v.push(sep());
+        v.push(item("Compare with the working tree", MenuAct::Compare(c.id, None)));
         match self.r.compare_mark {
             Some(m) if m != c.id => {
-                v.push(item(format!("Compare with {}", m.short(8)), MenuAct::Compare(m, c.id)));
+                v.push(item(format!("Compare with {}", m.short(8)), MenuAct::Compare(m, Some(c.id))));
                 v.push(item("Mark for comparison instead", MenuAct::CompareMark(c.id)));
             }
             _ => v.push(item("Mark for comparison", MenuAct::CompareMark(c.id))),
         }
-        if let Some((a, b)) = self.r.compare {
-            v.push(item("Swap comparison order", MenuAct::Compare(b, a)));
+        if let Some((a, Some(b))) = self.r.compare {
+            v.push(item("Swap comparison order", MenuAct::Compare(b, Some(a))));
         }
         v.push(sep());
         v.push(item("Copy SHA", MenuAct::Copy(sha.clone())));
@@ -390,19 +410,10 @@ impl Ui {
         v
     }
 
-    /// Shows what changed from `a` to `b` in the details pane (FF-33).
-    pub(super) fn start_compare(&mut self, a: ffwd_core::Oid, b: ffwd_core::Oid) {
-        let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
-        self.r.seq += 1;
-        let seq = self.r.seq;
-        self.r.compare = Some((a, b));
-        self.r.diff = None;
-        let sink = (self.sinks)(t.id);
-        crate::work::spawn("compare", &sink, move |sink| {
-            let result = ffwd_core::diff::compare(&g, a, b).map(Box::new).map_err(|e| e.to_string());
-            sink(Msg::Compared { seq, result });
-        });
-        self.damage.rects.push(self.lay.details);
+    /// Compares a branch or tag with the files on disk.
+    fn compare_ref_item(&self, kind: RefKind, name: &str) -> Option<MenuItem> {
+        let r = self.r.refs.refs.iter().find(|r| r.kind == kind && &*r.name == name)?;
+        Some(item(format!("Compare {name} with the working tree"), MenuAct::Compare(r.target, None)))
     }
 
     /// The menu for a sidebar ref (`b:name`, `r:remote/name`, `t:name`).
@@ -431,7 +442,8 @@ impl Ui {
             _ => None,
         };
         if let Some((label, prefix)) = all {
-            if !v.is_empty() {
+            // Next to the other way to select branches.
+            if !v.is_empty() && !v.iter().any(|i| matches!(i.act, Some(MenuAct::PickStale))) {
                 v.push(sep());
             }
             v.push(item(label, MenuAct::SidePickAll(prefix)));
@@ -443,7 +455,6 @@ impl Ui {
     /// delete them here or on the remote, drop the stashes.
     fn batch_menu(&self) -> Vec<MenuItem> {
         use ffwd_core::refops::count_refs;
-        let head = self.head_name();
         let mut branches = Vec::new();
         let mut tags = Vec::new();
         let mut stashes = Vec::new();
@@ -461,13 +472,7 @@ impl Ui {
                 remote.entry(rm.to_string()).or_default().push(b.to_string());
             }
         }
-        let list = |v: &[String]| {
-            let mut s = v.iter().take(12).cloned().collect::<Vec<_>>().join(", ");
-            if v.len() > 12 {
-                s += &format!(" and {} more", v.len() - 12);
-            }
-            s
-        };
+        let list = named_refs;
         let mut v = Vec::new();
         let local = count_refs(branches.len(), tags.len());
         if (!branches.is_empty() || !tags.is_empty())
@@ -506,28 +511,9 @@ impl Ui {
                 })),
             ));
         }
-        // The checked-out branch is never deleted.
-        let deletable: Vec<String> = branches.iter().filter(|b| head.as_deref() != Some(b.as_str())).cloned().collect();
-        if !deletable.is_empty() || !tags.is_empty() {
-            let n = count_refs(deletable.len(), tags.len());
-            let names: Vec<String> = deletable.iter().chain(&tags).cloned().collect();
-            let mut text = format!(
-                "{} are deleted in this repository only; pushed copies stay on the remote. ffwd names the commands that restore them.",
-                list(&names)
-            );
-            if deletable.len() < branches.len() {
-                text += " The checked-out branch stays.";
-            }
-            let mut choices =
-                vec![(format!("Delete {n}"), RefOp::DeleteMany(deletable.clone(), tags.clone(), false), true)];
-            if !deletable.is_empty() {
-                text += " Branches with commits on no other branch are kept, unless you delete them anyway.";
-                choices.push(("Delete, unmerged too".into(), RefOp::DeleteMany(deletable, tags.clone(), true), true));
-            }
-            v.push(danger(
-                format!("Delete {n}…"),
-                MenuAct::Ask(Box::new(Ask { title: format!("Delete {n}?"), text, choices })),
-            ));
+        if let Some(a) = self.delete_picked_ask() {
+            let label = a.title.trim_end_matches('?');
+            v.push(danger(format!("{label}…"), MenuAct::Ask(Box::new(a))));
         }
         if !stashes.is_empty() {
             let n = stashes.len();
@@ -548,6 +534,39 @@ impl Ui {
         }
         v.push(item("Clear the selection", MenuAct::SidePickClear));
         v
+    }
+
+    /// The question before the picked branches and tags are deleted here;
+    /// `None` when nothing picked can be.
+    pub(super) fn delete_picked_ask(&self) -> Option<Ask> {
+        use ffwd_core::refops::count_refs;
+        let head = self.head_name();
+        let live = self.side_multi_live();
+        let of = |prefix: &str| -> Vec<String> {
+            live.iter().filter_map(|k| k.strip_prefix(prefix)).map(str::to_string).collect()
+        };
+        let (branches, tags) = (of("b:"), of("t:"));
+        // The checked-out branch is never deleted.
+        let deletable: Vec<String> = branches.iter().filter(|b| head.as_deref() != Some(b.as_str())).cloned().collect();
+        if deletable.is_empty() && tags.is_empty() {
+            return None;
+        }
+        let n = count_refs(deletable.len(), tags.len());
+        let names: Vec<String> = deletable.iter().chain(&tags).cloned().collect();
+        let mut text = format!(
+            "{} are deleted in this repository only; pushed copies stay on the remote. ffwd names the commands that restore them.",
+            named_refs(&names)
+        );
+        if deletable.len() < branches.len() {
+            text += " The checked-out branch stays.";
+        }
+        let mut choices =
+            vec![(format!("Delete {n}"), RefOp::DeleteMany(deletable.clone(), tags.clone(), false), true)];
+        if !deletable.is_empty() {
+            text += " Branches with commits on no other branch are kept, unless you delete them anyway.";
+            choices.push(("Delete, unmerged too".into(), RefOp::DeleteMany(deletable, tags, true), true));
+        }
+        Some(Ask { title: format!("Delete {n}?"), text, choices })
     }
 
     /// The picked refs and stashes that still exist (a reload or another
@@ -596,7 +615,9 @@ impl Ui {
             } else if !is_head {
                 v.push(item(format!("Checkout {name}"), MenuAct::Run(RefOp::Checkout(name.into()))));
             }
+            v.extend(self.follow_item(name));
             merge_rebase(&mut v, name);
+            v.extend(self.compare_ref_item(RefKind::Local, name));
             v.push(sep());
             v.push(item(
                 format!("Create branch from {name}…"),
@@ -633,6 +654,7 @@ impl Ui {
             if let Some(rm) = self.default_remote() {
                 v.push(item(format!("Push {name} to {rm}"), MenuAct::Run(RefOp::PushBranch(rm, name.into()))));
             }
+            v.extend(self.push_elsewhere_items(name));
             if !is_head {
                 v.push(danger(format!("Delete {name}…"), MenuAct::Ask(Box::new(self.delete_ask(name)))));
             }
@@ -646,6 +668,7 @@ impl Ui {
                 MenuAct::Run(RefOp::Checkout(name.into())),
             ));
             merge_rebase(&mut v, name);
+            v.extend(self.compare_ref_item(RefKind::Remote, name));
             v.push(sep());
             v.push(item(
                 format!("Create branch from {name}…"),
@@ -750,6 +773,8 @@ impl Ui {
             let mark = |on: bool, t: &str| if on { format!("✓ {t}") } else { t.to_string() };
             v.push(item(mark(!recent, "Sort by name"), MenuAct::BranchOrder(false)));
             v.push(item(mark(recent, "Sort by most recent commit"), MenuAct::BranchOrder(true)));
+            v.push(sep());
+            v.extend(self.all_branches_items());
         } else if key == "h:worktrees" {
             v.push(item("New worktree…", MenuAct::NewWorktree(self.head_source())));
         } else if key == "h:remotes" {
@@ -781,6 +806,7 @@ impl Ui {
                 v.push(item(format!("Show the message of {name}"), MenuAct::ShowTag(name.into())));
             }
             merge_rebase(&mut v, name);
+            v.extend(self.compare_ref_item(RefKind::Tag, name));
             v.push(sep());
             v.push(item(
                 format!("Create branch from {name}…"),
@@ -921,6 +947,7 @@ impl Ui {
                 ));
             }
             Some(MenuAct::Compare(a, b)) => self.start_compare(a, b),
+            Some(MenuAct::PickStale) => self.find_stale(),
             Some(MenuAct::StageToggle(_)) => self.toggle_selected_change(),
             Some(MenuAct::Discard) => self.discard_selected(),
             Some(MenuAct::NewTag(at)) => self.open_tag_dialog(at),
@@ -1021,11 +1048,15 @@ impl Ui {
                     | NameAct::RemoteUrl { old, .. }
                     | NameAct::RenameRemote { old }
                     | NameAct::SetUpstream { current: old, .. }
+                    | NameAct::PushTo { current: old, .. }
                     | NameAct::RenameTab { old, .. }
                     | NameAct::MoveSubmodule { path: old } => TextField::new(old),
                     _ => TextField::default(),
                 };
-                let checkout = matches!(n, NameAct::CreateBranch { .. } | NameAct::StashSave);
+                let checkout = match &n {
+                    NameAct::PushTo { branch, .. } => self.tracks_nothing(branch),
+                    n => matches!(n, NameAct::CreateBranch { .. } | NameAct::StashSave),
+                };
                 self.open_dialog(DialogKind::Name { act: n, field, checkout });
             }
             Some(MenuAct::Copy(t)) => {
@@ -1103,6 +1134,7 @@ impl Ui {
             Some(DialogKind::Name {
                 act:
                     NameAct::StashSave
+                    | NameAct::PushTo { .. }
                     | NameAct::AddRemoteUrl
                     | NameAct::AddSubmoduleUrl
                     | NameAct::MoveSubmodule { .. }
@@ -1227,8 +1259,18 @@ impl Ui {
             });
             return;
         }
+        let remotes = self.r.refs.remotes.iter().map(|r| &*r.name);
         let op = match &d.kind {
             DialogKind::Tag(_) | DialogKind::Worktree(_) => unreachable!("handled above"),
+            DialogKind::Name { act: NameAct::PushTo { branch, .. }, field, checkout } => {
+                match ffwd_core::push::target(remotes, field.text().trim()) {
+                    Ok((remote, to)) => Some(RefOp::PushTo(branch.clone(), remote, to, *checkout)),
+                    Err(e) => {
+                        d.error = Some(e);
+                        None
+                    }
+                }
+            }
             DialogKind::Ask(a) => a.choices.get(choice).map(|c| c.1.clone()),
             DialogKind::Name { act, field, checkout } => {
                 let n = field.text().trim().to_string();
@@ -1259,6 +1301,7 @@ impl Ui {
                         NameAct::RemoteUrl { name, .. } => RefOp::RemoteSetUrl(name.clone(), n),
                         NameAct::RenameRemote { old } => RefOp::RemoteRename(old.clone(), n),
                         NameAct::SetUpstream { branch, .. } => RefOp::SetUpstream(branch.clone(), n),
+                        NameAct::PushTo { .. } => unreachable!("handled above"),
                         NameAct::RenameTab { .. } => unreachable!("handled above"),
                         NameAct::CloneUrl | NameAct::CloneDest { .. } | NameAct::InitDir => {
                             unreachable!("handled above")
@@ -1302,9 +1345,14 @@ impl Ui {
             }
             (DialogKind::Ask(_), Key::Right | Key::Tab | Key::Down) => d.sel = (d.sel + 1) % n,
             (DialogKind::Ask(_), Key::Left | Key::BackTab | Key::Up) => d.sel = (d.sel + n - 1) % n,
-            (DialogKind::Name { checkout, act: NameAct::CreateBranch { .. } | NameAct::StashSave, .. }, Key::Tab) => {
-                *checkout = !*checkout
-            }
+            (
+                DialogKind::Name {
+                    checkout,
+                    act: NameAct::CreateBranch { .. } | NameAct::StashSave | NameAct::PushTo { .. },
+                    ..
+                },
+                Key::Tab,
+            ) => *checkout = !*checkout,
             (DialogKind::Name { field, act, .. }, k) => {
                 let ref_name = matches!(act, NameAct::CreateBranch { .. } | NameAct::Rename { .. });
                 field_key(field, k, ref_name);
@@ -1398,6 +1446,7 @@ impl Ui {
                 PatchSrc::CommitFile(sha, path) => p::commit_file_patch(&g, sha, path),
                 PatchSrc::Stash(n) => p::stash_patch(&g, n),
                 PatchSrc::Working(staged) => p::working_patch(&g, *staged),
+                PatchSrc::Compared((a, b), f) => p::compare_patch(&g, *a, *b, f),
             };
             let r = r.and_then(|text| match to {
                 Some(path) => {
@@ -1447,11 +1496,10 @@ impl Ui {
                     .join("-");
                 format!("{}-{slug}.patch", &sha[..sha.len().min(8)])
             }
-            PatchSrc::CommitFile(sha, path) => {
-                let file = path.rsplit('/').next().unwrap_or(path);
-                let slug: String =
-                    file.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect();
-                format!("{}-{}.patch", &sha[..sha.len().min(8)], slug.trim_matches(['-', '.']))
+            PatchSrc::CommitFile(sha, path) => format!("{}-{}.patch", &sha[..sha.len().min(8)], file_slug(path)),
+            PatchSrc::Compared((a, b), f) => {
+                let to = b.map_or_else(|| "now".into(), |b| b.short(8));
+                format!("{}-{to}-{}.patch", a.short(8), file_slug(&f.path))
             }
             PatchSrc::Stash(_) => "stash.patch".into(),
             PatchSrc::Working(true) => "staged.patch".into(),
@@ -1620,14 +1668,18 @@ impl Ui {
             && let Some(d) = &self.r.details
             && let Some(f) = d.files.get(k)
         {
-            let id = self.r.commits.get(self.r.sel).map(|c| c.id)?;
-            let (sha, gone) = (id.to_string(), f.status == b'D');
             let path = f.path.to_string();
             let exists = root.join(&path).exists();
             let (mut v, _) = file_items(&path, exists);
             if !v.is_empty() {
                 v.push(sep());
             }
+            if let Some(ends) = self.r.compare {
+                v.extend(self.compared_file_items(ends, f));
+                return Some(v);
+            }
+            let id = self.r.commits.get(self.r.sel).map(|c| c.id)?;
+            let (sha, gone) = (id.to_string(), f.status == b'D');
             if !gone {
                 v.extend(self.file_at_items(id, &path));
                 v.push(sep());
@@ -1731,7 +1783,7 @@ impl Ui {
     }
 
     /// The remote pushes go to: origin, else the first one.
-    fn default_remote(&self) -> Option<String> {
+    pub(super) fn default_remote(&self) -> Option<String> {
         let r = &self.r.refs.remotes;
         r.iter().find(|x| &*x.name == "origin").or(r.first()).map(|x| x.name.to_string())
     }
@@ -1942,10 +1994,11 @@ impl Ui {
         }
         let push = self.top_buttons.iter().find(|b| b.1 == TopAction::Push).map(|b| b.0);
         if push.is_some_and(|r| r.contains(x, y)) && !self.tabs.is_empty() {
-            let items = vec![
-                item("Push", MenuAct::Run(RefOp::Sync(ffwd_core::ops::Op::Push))),
-                danger("Replace the remote branch…", MenuAct::ForcePush),
-            ];
+            let mut items = vec![item("Push", MenuAct::Run(RefOp::Sync(ffwd_core::ops::Op::Push)))];
+            if let Some(h) = self.head_name() {
+                items.extend(self.push_elsewhere_items(&h));
+            }
+            items.push(danger("Replace the remote branch…", MenuAct::ForcePush));
             return self.open_menu(x, y, items);
         }
         // Never a menu for something another view covers.
@@ -2200,6 +2253,10 @@ impl Ui {
                     format!("Upstream of {branch}"),
                     "The remote branch it pulls from and pushes to, such as origin/main.".to_string(),
                 ),
+                NameAct::PushTo { branch, .. } => (
+                    format!("Push {branch} to another name"),
+                    "The remote and the branch there. A branch that is not there yet is created.".to_string(),
+                ),
                 NameAct::RenameTab { old, .. } => {
                     (format!("Rename the tab {old}"), "An empty name shows the folder's name again.".to_string())
                 }
@@ -2254,7 +2311,7 @@ impl Ui {
                 NameAct::StashRename { .. } => "Stash message",
                 NameAct::AddRemoteUrl | NameAct::RemoteUrl { .. } => "https://github.com/owner/repo.git",
                 NameAct::AddRemoteName { .. } | NameAct::RenameRemote { .. } => "origin",
-                NameAct::SetUpstream { .. } => "origin/main",
+                NameAct::SetUpstream { .. } | NameAct::PushTo { .. } => "origin/main",
                 NameAct::CloneUrl => "https://github.com/owner/repo.git",
                 NameAct::CloneDest { .. } | NameAct::InitDir => "Folder",
                 NameAct::AddSubmoduleUrl => "https://github.com/owner/library.git",
@@ -2265,8 +2322,10 @@ impl Ui {
             self.paint_field(cv, f, field, ph, true);
             hits.push((f, DHit::Field));
             y = f.bottom() as f32 + self.pf(24.0);
-            if matches!(act, NameAct::CreateBranch { .. } | NameAct::StashSave) {
+            if matches!(act, NameAct::CreateBranch { .. } | NameAct::StashSave | NameAct::PushTo { .. }) {
                 let label = match (act, *checkout) {
+                    (NameAct::PushTo { .. }, true) => "Track it from now on: yes (Tab)",
+                    (NameAct::PushTo { .. }, false) => "Track it from now on: no (Tab)",
                     (NameAct::StashSave, true) => "Include untracked files: yes (Tab)",
                     (NameAct::StashSave, false) => "Include untracked files: no (Tab)",
                     (_, true) => "Check it out afterwards: yes (Tab)",
@@ -2304,6 +2363,7 @@ impl Ui {
                     NameAct::RemoteUrl { .. } => "Save URL".into(),
                     NameAct::RenameRemote { .. } | NameAct::RenameTab { .. } => "Rename".into(),
                     NameAct::SetUpstream { .. } => "Track".into(),
+                    NameAct::PushTo { .. } => "Push".into(),
                     NameAct::CloneUrl => "Next".into(),
                     NameAct::CloneDest { .. } => "Clone".into(),
                     NameAct::InitDir => "Create".into(),
@@ -2493,12 +2553,21 @@ pub(super) fn reflog_items(ui: &Ui, sha: &str, in_history: bool) -> Vec<MenuItem
     v
 }
 
+/// A file's name as part of another file's name.
+fn file_slug(path: &str) -> String {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let slug: String = file.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect();
+    slug.trim_matches(['-', '.']).to_string()
+}
+
 /// What a patch is made from (FF-46).
 #[derive(Clone, Debug)]
 pub enum PatchSrc {
     Commit(String),
     /// One file of a commit: (sha, path).
     CommitFile(String, String),
+    /// One file of a comparison.
+    Compared(super::compare::Ends, Box<ffwd_core::diff::FileChange>),
     Stash(String),
     /// The staged (true) or unstaged changes.
     Working(bool),

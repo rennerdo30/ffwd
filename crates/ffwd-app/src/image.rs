@@ -109,11 +109,23 @@ pub fn decode_png(bytes: &[u8]) -> Result<Img, String> {
 /// Reads `rev:path` from the repository and decodes it.
 pub fn load(git: &Git, rev: &str, path: &str) -> Result<Img, String> {
     let spec = format!("{rev}:{path}");
-    let b = git.output_limited(&["cat-file", "blob", &spec], MAX_FILE).map_err(|e| e.to_string())?;
+    decode_limited(&git.output_limited(&["cat-file", "blob", &spec], MAX_FILE).map_err(|e| e.to_string())?)
+}
+
+/// Loads the image as it is on disk.
+pub fn load_file(path: &std::path::Path) -> Result<Img, String> {
+    use std::io::Read;
+    let mut b = Vec::new();
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    f.take(MAX_FILE as u64).read_to_end(&mut b).map_err(|e| e.to_string())?;
+    decode_limited(&b)
+}
+
+fn decode_limited(b: &[u8]) -> Result<Img, String> {
     if b.len() >= MAX_FILE {
         return Err("the image file is larger than 32 MB".into());
     }
-    decode(&b)
+    decode(b)
 }
 
 #[cfg(test)]

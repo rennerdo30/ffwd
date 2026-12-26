@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Compare with the working tree:** in the menu of a commit, a branch or a tag. It shows everything that differs from your files as they are now, new files included, and follows your edits.
+- **Fix, a comparison mixed in the selected commit:** copying a file's patch, opening the diff tool and images used that commit instead of the two that were compared, and so did the author and date in the header.
+- **Fast-forward branches without checking them out**, one from its menu or all of them from the menu of the Branches header.
+- **Select stale branches** in the same menu: those merged into the default branch or deleted on the remote, with a **Delete…** button that asks first.
+- **Push to another name** or **to all remotes**, from the menu of a branch or of the Push button.
+- **Fix, pushing a branch that tracks one of another name** (such as `fix`, created from `origin/main`) only failed. ffwd now asks whether it becomes a branch of its own or goes to the one it tracks.
+- **Fix, the first push** failed when the only remote is not called `origin`. Without any remote, Push now offers to add one.
+- **Fix, pushing to a second remote** from a branch's menu made the branch track that remote, so the next pull came from there.
+- **Fix, deleting a merged branch** was refused with "commits that are on no other branch" while another branch was checked out.
+- **Fix, replacing the remote branch** after a rebase failed when a tag has the same name as the branch.
 - **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
 - **Several commits at once** in the history: pick them with `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or the right-click menu, then cherry-pick, revert, squash or drop them. Squash and drop open the interactive rebase with everything prepared.
 - **Fix, lines of a commit message that start with `#` were deleted** without a word, such as "#12: fix the toolbar" or "#13 is fixed, too". Every line is kept now. If a message lost lines: `Ctrl+R` in Local Changes brings back the full text, and Amend puts it into the last commit.

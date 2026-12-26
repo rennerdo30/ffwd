@@ -195,7 +195,7 @@ impl Ui {
             v.push(sep());
         }
         if let [older, newer] = ids[..] {
-            v.push(item("Compare the two", MenuAct::Compare(older, newer)));
+            v.push(item("Compare the two", MenuAct::Compare(older, Some(newer))));
         }
         let shas: Vec<String> = ids.iter().rev().map(|id| id.to_string()).collect();
         v.push(item(format!("Copy {} SHAs", ids.len()), MenuAct::Copy(shas.join("\n"))));

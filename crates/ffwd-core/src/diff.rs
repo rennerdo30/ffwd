@@ -4,7 +4,7 @@
 use crate::git::{Git, GitError, text};
 use crate::log::Oid;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Details {
     pub id: Oid,
     pub parents: Vec<Oid>,
@@ -109,19 +109,98 @@ pub fn details(git: &Git, id: Oid) -> Result<Details, GitError> {
     Ok(Details { id, parents, author, email, time, committer, commit_time, message, files, files_truncated })
 }
 
-/// What changed from commit `a` to commit `b` (FF-33 compare), shaped like
-/// `b`'s details with `a` as its only parent, so the file list and
-/// [`file_diff_with`] work on it unchanged.
-pub fn compare(git: &Git, a: Oid, b: Oid) -> Result<Details, GitError> {
-    let mut d = details(git, b)?;
-    let (sa, sb) = (a.to_string(), b.to_string());
-    let raw = git
-        .output_limited(&["diff-tree", "-r", "-M", "--raw", "--numstat", "-z", "--no-commit-id", &sa, &sb], 16 << 20)?;
-    let (files, truncated) = parse_raw_numstat(&raw);
-    d.parents = vec![a];
-    d.files = files;
-    d.files_truncated = truncated;
-    Ok(d)
+/// Files whose new lines are counted at most, and the largest of them.
+const COUNTED_FILES: usize = 1_000;
+const COUNTED_BYTES: u64 = 1 << 20;
+
+/// What changed from commit `a` to commit `b`, or to the files on disk when
+/// there is no `b` (FF-33). Only the files are filled in, with `a` as the
+/// parent: the details of no commit.
+pub fn compare(git: &Git, a: Oid, b: Option<Oid>) -> Result<Details, GitError> {
+    let sa = a.to_string();
+    let mut args = match b {
+        Some(_) => vec!["diff-tree", "-r", "--no-commit-id"],
+        None => vec!["diff", "--no-ext-diff"],
+    };
+    args.extend(["-M", "--raw", "--numstat", "-z", &sa]);
+    let sb = b.map(|b| b.to_string());
+    args.extend(sb.as_deref());
+    let raw = git.output_limited(&args, 16 << 20)?;
+    let (mut files, mut files_truncated) = parse_raw_numstat(&raw);
+    if b.is_none() {
+        files_truncated |= add_untracked(git, &mut files)?;
+    }
+    Ok(Details { parents: vec![a], files, files_truncated, ..Details::default() })
+}
+
+/// Adds the files that Git does not know yet (status `?`), each in its place.
+/// Returns whether there were too many.
+fn add_untracked(git: &Git, files: &mut Vec<FileChange>) -> Result<bool, GitError> {
+    let out = git.output_limited(&["ls-files", "--others", "--exclude-standard", "-z"], 16 << 20)?;
+    // A name with a slash at its end is another repository.
+    let mut new = out.split(|&c| c == 0).filter(|n| !n.is_empty() && !n.ends_with(b"/"));
+    let room = MAX_FILES.saturating_sub(files.len());
+    for (i, name) in new.by_ref().take(room).enumerate() {
+        let path = text(name);
+        let added = if i < COUNTED_FILES { lines_of(&git.root.join(&*path)) } else { None };
+        files.push(FileChange { status: b'?', path, old_path: None, added, removed: added.map(|_| 0) });
+    }
+    files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    Ok(new.next().is_some())
+}
+
+/// The lines of a text file that is not too large.
+fn lines_of(path: &std::path::Path) -> Option<u32> {
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_file() || m.len() > COUNTED_BYTES {
+        return None;
+    }
+    let b = std::fs::read(path).ok()?;
+    if b.contains(&0) {
+        return None;
+    }
+    let ends = b.iter().filter(|c| **c == b'\n').count();
+    u32::try_from(ends + usize::from(b.last().is_some_and(|c| *c != b'\n'))).ok()
+}
+
+/// The diff of one file of a [`compare`].
+pub fn compare_file(
+    git: &Git,
+    a: Oid,
+    b: Option<Oid>,
+    file: &FileChange,
+    opts: DiffOpts,
+) -> Result<FileDiff, GitError> {
+    if let Some(b) = b {
+        return file_diff_with(git, b, &[a], file, opts);
+    }
+    let (sa, ctx) = (a.to_string(), context_arg(opts));
+    let mut args = vec!["diff", "--no-color", "--no-ext-diff", "-M", &ctx];
+    if opts.ignore_whitespace {
+        args.push("-w");
+    }
+    args.extend(on_disk(&sa, file));
+    // Exit code 1 of `--no-index` means "differs".
+    let out = git.run_with(&args, None, &[1], 32 << 20)?;
+    Ok(parse_patch(&file.path, &out))
+}
+
+/// The last arguments of a `git diff` of `file` from commit `a` to what is
+/// on disk. Git compares a file it does not know with nothing.
+pub(crate) fn on_disk<'a>(a: &'a str, file: &'a FileChange) -> Vec<&'a str> {
+    if file.status == b'?' {
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        return vec!["--no-index", "--", null, &file.path];
+    }
+    let mut v = vec![a, "--"];
+    v.extend(file.old_path.as_deref());
+    v.push(&file.path);
+    v
+}
+
+/// The whole file: more context than any file has lines.
+fn context_arg(opts: DiffOpts) -> String {
+    format!("-U{}", opts.context.min(1_000_000))
 }
 
 /// Parses `diff-tree --raw --numstat -z` output: raw records first, then
@@ -196,8 +275,7 @@ pub fn file_diff_with(
 ) -> Result<FileDiff, GitError> {
     let ids = id.to_string();
     let base = base_args(parents);
-    // The whole file: more context than any file has lines.
-    let ctx = format!("-U{}", opts.context.min(1_000_000));
+    let ctx = context_arg(opts);
     let mut args: Vec<&str> = vec!["diff-tree", "-p", "-M", "--no-color", "--no-ext-diff", "--no-commit-id", &ctx];
     if opts.ignore_whitespace {
         args.push("-w");
@@ -355,8 +433,8 @@ mod tests {
         let a = commit("a.txt", "one\n");
         commit("b.txt", "two\n");
         let c = commit("a.txt", "one\nmore\n");
-        let d = compare(&g, a, c).unwrap();
-        assert_eq!((d.id, d.parents.clone()), (c, vec![a]));
+        let d = compare(&g, a, Some(c)).unwrap();
+        assert_eq!((d.id, d.parents.clone()), (Oid::default(), vec![a]), "the details of no commit");
         let mut names: Vec<&str> = d.files.iter().map(|f| &*f.path).collect();
         names.sort_unstable();
         assert_eq!(names, ["a.txt", "b.txt"], "both commits' changes, from a to c");

@@ -15,6 +15,8 @@ pub enum DiffOf {
     Staged,
     /// A commit against its first parent.
     Commit(String),
+    /// From one commit to another, or to the working tree.
+    Between(String, Option<String>),
 }
 
 fn configured(git: &Git, keys: &[&str]) -> Option<String> {
@@ -90,6 +92,10 @@ pub fn difftool(git: &Git, path: &str, of: &DiffOf, tool: Option<&str>) -> Resul
         DiffOf::Commit(sha) => {
             range = format!("{sha}^!");
             args.push(&range);
+        }
+        DiffOf::Between(a, b) => {
+            args.push(a);
+            args.extend(b.as_deref());
         }
     }
     args.extend(["--", path]);

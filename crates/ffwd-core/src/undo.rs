@@ -32,7 +32,7 @@ pub struct Point {
 
 /// The checked-out branch and its commit; `None` when detached or empty.
 pub fn position(git: &Git) -> Option<(String, String)> {
-    let branch = run(git, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()?;
+    let branch = crate::push::current(git).ok()?;
     Some((branch, run(git, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?))
 }
 

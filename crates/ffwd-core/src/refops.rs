@@ -162,6 +162,10 @@ pub fn delete_branch(git: &Git, name: &str, force: bool) -> R {
     match git.run_with(&["branch", flag, name], None, &[], 1 << 16) {
         Ok(_) => Ok(format!("Deleted {name}. To restore it: git branch {name} {}", &tip[..tip.len().min(12)])),
         Err(GitError::Failed { stderr, .. }) if !force && stderr.contains("not fully merged") => {
+            // Git only asked the checked-out branch and the upstream.
+            if crate::branches::kept_elsewhere(git, name, &tip) {
+                return delete_branch(git, name, true);
+            }
             Err(OpError::NotMerged { branch: name.into(), tip })
         }
         Err(e) => Err(why(e)),
@@ -184,12 +188,6 @@ pub fn push_tag(git: &Git, remote: &str, name: &str) -> R {
 pub fn delete_remote_tag(git: &Git, remote: &str, name: &str) -> R {
     run(git, &["push", remote, &format!(":refs/tags/{name}")])?;
     Ok(format!("Deleted tag {name} on {remote}; the local tag stays, so git push {remote} {name} brings it back"))
-}
-
-/// Pushes local branch `name` to `remote` and makes it its upstream.
-pub fn push_branch(git: &Git, remote: &str, name: &str) -> R {
-    run(git, &["push", "--set-upstream", remote, &format!("refs/heads/{name}:refs/heads/{name}")])?;
-    Ok(format!("Pushed {name} to {remote}"))
 }
 
 /// Deletes `branch` (without the remote prefix) on `remote`. Names the
@@ -218,24 +216,6 @@ pub fn count_refs(branches: usize, tags: usize) -> String {
 
 fn tip12(t: &str) -> &str {
     &t[..t.len().min(12)]
-}
-
-/// Pushes several branches (each gets its upstream) and tags to `remote`
-/// in one `git push` (FF-36).
-pub fn push_many(git: &Git, remote: &str, branches: &[String], tags: &[String]) -> R {
-    if branches.is_empty() && tags.is_empty() {
-        return Err(OpError::Failed("nothing selected to push".into()));
-    }
-    let mut args = vec!["push".to_string()];
-    if !branches.is_empty() {
-        args.push("--set-upstream".into());
-    }
-    args.push(remote.into());
-    args.extend(branches.iter().map(|b| format!("refs/heads/{b}:refs/heads/{b}")));
-    args.extend(tags.iter().map(|t| format!("refs/tags/{t}:refs/tags/{t}")));
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    run(git, &a)?;
-    Ok(format!("Pushed {} to {remote}", count_refs(branches.len(), tags.len())))
 }
 
 /// Deletes several local branches and tags (FF-36). Without `force`, a
@@ -784,7 +764,7 @@ mod tests {
         push_tag(&g, "origin", "v1").unwrap();
         assert!(on_hub("refs/tags/v1"));
         create_branch(&g, "topic", "HEAD", false).unwrap();
-        push_branch(&g, "origin", "topic").unwrap();
+        crate::push::branch(&g, "origin", "topic").unwrap();
         assert!(on_hub("refs/heads/topic"));
         let up = String::from_utf8(g.output(&["rev-parse", "--abbrev-ref", "topic@{u}"]).unwrap()).unwrap();
         assert_eq!(up.trim(), "origin/topic");
@@ -822,7 +802,7 @@ mod tests {
         for t in ["v1", "v2"] {
             crate::tags::create(&g, t, "HEAD", "", false).unwrap();
         }
-        let m = push_many(&g, "origin", &s(&["a", "b"]), &s(&["v1", "v2"])).unwrap();
+        let m = crate::push::many(&g, "origin", &s(&["a", "b"]), &s(&["v1", "v2"])).unwrap();
         assert_eq!(m, "Pushed 2 branches and 2 tags to origin");
         assert!(["refs/heads/a", "refs/heads/b", "refs/tags/v1", "refs/tags/v2"].iter().all(|r| on_hub(r)));
         let m = delete_remote_many(&g, "origin", &s(&["a"]), &s(&["v1", "v2"])).unwrap();
