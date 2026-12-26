@@ -104,6 +104,8 @@ pub enum MenuAct {
     NewWorktree(ffwd_core::worktrees::Source),
     /// Show an annotated tag's message, tagger and signature.
     ShowTag(String),
+    /// Show a file, or the whole tree, as it was at a commit.
+    Browse(super::files_at::Place),
     /// Pick exactly these commits.
     PickCommits(Vec<ffwd_core::Oid>),
     /// Open the rebase plan with these commits squashed or dropped.
@@ -324,6 +326,13 @@ impl Ui {
         v.push(item("Create branch here…", MenuAct::Name(NameAct::CreateBranch { at: sha.clone() })));
         v.push(item("Create tag here…", MenuAct::NewTag(sha.clone())));
         v.push(item("New worktree here…", MenuAct::NewWorktree(new_branch_at(&sha))));
+        let files = super::files_at::Place {
+            at: Some(c.id),
+            path: String::new(),
+            tab: super::files_view::FTab::Content,
+            top: 0,
+        };
+        v.push(item(format!("Browse the files at {short}"), MenuAct::Browse(files)));
         if let Some(h) = &head {
             let what = locals.first().cloned().unwrap_or_else(|| short.clone());
             let target = locals.first().cloned().unwrap_or_else(|| sha.clone());
@@ -915,6 +924,7 @@ impl Ui {
             Some(MenuAct::NewTag(at)) => self.open_tag_dialog(at),
             Some(MenuAct::ShowTag(name)) => self.show_tag(name),
             Some(MenuAct::NewWorktree(source)) => self.open_worktree_dialog(source),
+            Some(MenuAct::Browse(p)) => self.browse(p),
             Some(MenuAct::PickCommits(v)) => self.pick_commits(v),
             Some(MenuAct::Together(v, what)) => self.open_rebase_together(v, what),
             Some(MenuAct::PickFiles(v)) => self.pick_files(v),
@@ -1586,7 +1596,17 @@ impl Ui {
             return Some(v);
         }
         if self.r.files_view {
+            if let Some(m) = self.files_pane_menu(x, y) {
+                return Some(m);
+            }
             let path = self.files_path_at(x, y)?;
+            if let Some(at) = self.r.files.at {
+                // On disk there may be another version, or none.
+                let mut v = self.file_at_items(at, &path);
+                v.push(sep());
+                v.push(item("Copy path", MenuAct::Copy(path)));
+                return Some(v);
+            }
             let (mut v, full) = file_items(&path, true);
             v.push(sep());
             v.push(item("Copy path", MenuAct::Copy(path)));
@@ -1597,11 +1617,18 @@ impl Ui {
             && let Some(d) = &self.r.details
             && let Some(f) = d.files.get(k)
         {
-            let sha = self.r.commits.get(self.r.sel).map(|c| c.id.to_string())?;
+            let id = self.r.commits.get(self.r.sel).map(|c| c.id)?;
+            let (sha, gone) = (id.to_string(), f.status == b'D');
             let path = f.path.to_string();
             let exists = root.join(&path).exists();
             let (mut v, _) = file_items(&path, exists);
-            v.push(sep());
+            if !v.is_empty() {
+                v.push(sep());
+            }
+            if !gone {
+                v.extend(self.file_at_items(id, &path));
+                v.push(sep());
+            }
             v.push(item("Open in the diff tool", MenuAct::DiffTool(path.clone(), DiffOf::Commit(sha.clone()))));
             let src = PatchSrc::CommitFile(sha, path.clone());
             v.push(item("Copy as patch", MenuAct::CopyPatch(src.clone())));

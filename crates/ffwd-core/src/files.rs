@@ -181,7 +181,9 @@ pub fn read(git: &Git, at: Option<Oid>, path: &str) -> Result<Content, String> {
         }
         Some(id) => {
             let spec = format!("{id}:{path}");
-            let b = git.output_limited(&["cat-file", "blob", &spec], MAX_CONTENT).map_err(|e| e.to_string())?;
+            let b = git
+                .output_limited(&["cat-file", "blob", &spec], MAX_CONTENT)
+                .map_err(|_| format!("{path} is not part of {}", id.short(8)))?;
             let total = git
                 .output_limited(&["cat-file", "-s", &spec], 64)
                 .ok()
@@ -192,10 +194,31 @@ pub fn read(git: &Git, at: Option<Oid>, path: &str) -> Result<Content, String> {
     }
 }
 
-/// The commits that changed `path`, newest first, following renames.
-pub fn history(git: &Git, path: &str) -> Result<Vec<Oid>, GitError> {
-    let out = git.output_limited(&["log", "--follow", "--format=%H", "-n", "5000", "--", path], 4 << 20)?;
-    Ok(out.split(|&c| c == b'\n').filter_map(|l| Oid::from_hex(l.trim_ascii())).collect())
+/// A commit that changed a file, and the file's path in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    pub id: Oid,
+    pub path: Box<str>,
+}
+
+/// The versions of `path` up to `at` (`None`: HEAD), newest first,
+/// following renames.
+pub fn history(git: &Git, at: Option<Oid>, path: &str) -> Result<Vec<Version>, GitError> {
+    let rev = at.map_or("HEAD".to_string(), |a| a.to_string());
+    let args = ["log", "--follow", "-z", "--name-only", "--format=%x01%H", "-n", "5000", &rev, "--", path];
+    let out = git.output_limited(&args, 16 << 20)?;
+    let mut now: Box<str> = path.into();
+    let mut v = Vec::new();
+    for one in out.split(|&c| c == 1).skip(1) {
+        // The SHA, then the file's name in that commit; a merge has none.
+        let mut parts = one.split(|&c| c == 0).map(|p| p.trim_ascii_start()).filter(|p| !p.is_empty());
+        let Some(id) = parts.next().and_then(|h| Oid::from_hex(h.trim_ascii())) else { continue };
+        if let Some(name) = parts.next() {
+            now = String::from_utf8_lossy(name).into();
+        }
+        v.push(Version { id, path: now.clone() });
+    }
+    Ok(v)
 }
 
 #[derive(Clone, Debug)]
@@ -204,13 +227,19 @@ pub struct BlameCommit {
     pub author: Box<str>,
     pub time: i64,
     pub summary: Box<str>,
+    /// The file's path in this commit.
+    pub path: Box<str>,
+    /// The commit before, and the file's path there; `None` when the file
+    /// began with this commit.
+    pub before: Option<(Oid, Box<str>)>,
 }
 
-/// Per line, an index into `commits`.
+/// Per line, an index into `commits`, and its line number in that commit.
 #[derive(Clone, Debug, Default)]
 pub struct Blame {
     pub commits: Vec<BlameCommit>,
     pub lines: Vec<u32>,
+    pub origin: Vec<u32>,
 }
 
 /// `git blame --porcelain` of a file at a commit (`None`: the working tree).
@@ -229,10 +258,12 @@ pub fn parse_blame(out: &[u8]) -> Blame {
     let mut b = Blame::default();
     let mut by_id: std::collections::HashMap<Oid, u32> = std::collections::HashMap::new();
     let mut cur: Option<u32> = None;
+    let mut at = 0;
     for raw in out.split(|&c| c == b'\n') {
         if raw.starts_with(b"\t") {
             if let Some(c) = cur {
                 b.lines.push(c);
+                b.origin.push(at);
             }
             continue;
         }
@@ -241,10 +272,19 @@ pub fn parse_blame(out: &[u8]) -> Blame {
         let first = parts.next().unwrap_or("");
         if let Some(id) = Oid::from_hex(first.as_bytes()) {
             let idx = *by_id.entry(id).or_insert_with(|| {
-                b.commits.push(BlameCommit { id, author: "".into(), time: 0, summary: "".into() });
+                b.commits.push(BlameCommit {
+                    id,
+                    author: "".into(),
+                    time: 0,
+                    summary: "".into(),
+                    path: "".into(),
+                    before: None,
+                });
                 (b.commits.len() - 1) as u32
             });
             cur = Some(idx);
+            // `<sha> <line there> <line here> …`
+            at = parts.next().and_then(|r| r.split(' ').next()?.parse().ok()).unwrap_or(0);
             continue;
         }
         let rest = parts.next().unwrap_or("");
@@ -253,6 +293,10 @@ pub fn parse_blame(out: &[u8]) -> Blame {
                 "author" => c.author = rest.into(),
                 "author-time" => c.time = rest.trim().parse().unwrap_or(0),
                 "summary" => c.summary = rest.into(),
+                "filename" => c.path = rest.into(),
+                "previous" => {
+                    c.before = rest.split_once(' ').and_then(|(h, p)| Some((Oid::from_hex(h.as_bytes())?, p.into())));
+                }
                 _ => {}
             }
         }
@@ -314,12 +358,62 @@ mod tests {
         let head = Oid::from_hex(g.output(&["rev-parse", "HEAD~1"]).unwrap().trim_ascii()).unwrap();
         assert_eq!(read(&g, Some(head), "src/a.rs").unwrap().lines[1].as_ref(), "two");
         assert_eq!(list_at(&g, head).unwrap().nodes.iter().filter(|n| !n.dir).count(), 1);
-        assert_eq!(history(&g, "src/a.rs").unwrap().len(), 2);
+        assert_eq!(history(&g, None, "src/a.rs").unwrap().len(), 2);
+        assert_eq!(history(&g, Some(head), "src/a.rs").unwrap().len(), 1);
+        assert!(read(&g, Some(head), "src/none.rs").unwrap_err().starts_with("src/none.rs is not part of "));
         let b = blame(&g, None, "src/a.rs").unwrap();
         assert_eq!(b.lines.len(), 3);
         let who: Vec<&str> = b.lines.iter().map(|&i| &*b.commits[i as usize].author).collect();
         assert_eq!(who, vec!["Ada", "Bob", "Bob"]);
         assert_eq!(&*b.commits[b.lines[1] as usize].summary, "second");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Back through a rename: each version under the name it had, and from
+    /// a blamed line to the file as it was before that change.
+    #[test]
+    fn versions_and_blame_across_a_rename() {
+        let dir = std::env::temp_dir().join(format!("ffwd-versions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        let g = Git { root: dir.clone() };
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "Ada"],
+            &["config", "user.email", "ada@example.invalid"],
+            &["config", "commit.gpgsign", "false"],
+            &["config", "core.autocrlf", "false"],
+        ] {
+            g.output(a).unwrap();
+        }
+        let commit = |m: &str| {
+            g.output(&["add", "-A"]).unwrap();
+            g.output(&["commit", "-q", "-m", m]).unwrap();
+            Oid::from_hex(g.output(&["rev-parse", "HEAD"]).unwrap().trim_ascii()).unwrap()
+        };
+        let text = |first: &str| format!("{first}\ntwo\nthree\nfour\nfive\nsix\n");
+        let old = "lib/old näme.txt";
+        std::fs::write(dir.join(old), text("one")).unwrap();
+        let one = commit("one");
+        std::fs::write(dir.join(old), text("ONE")).unwrap();
+        let two = commit("two");
+        g.output(&["mv", old, "new.txt"]).unwrap();
+        let moved = commit("moved");
+        std::fs::write(dir.join("new.txt"), format!("zero\n{}", text("ONE"))).unwrap();
+        let zero = commit("zero");
+        let v = history(&g, None, "new.txt").unwrap();
+        let got: Vec<(Oid, &str)> = v.iter().map(|v| (v.id, &*v.path)).collect();
+        assert_eq!(got, [(zero, "new.txt"), (moved, "new.txt"), (two, old), (one, old)]);
+        assert_eq!(history(&g, Some(two), old).unwrap().len(), 2);
+        // The second line is "ONE", from the first line of commit two.
+        let b = blame(&g, None, "new.txt").unwrap();
+        let c = &b.commits[b.lines[1] as usize];
+        assert_eq!((c.id, &*c.path, b.origin[1]), (two, old, 1));
+        assert_eq!(c.before, Some((one, old.into())));
+        let (at, path) = c.before.clone().unwrap();
+        let before = blame(&g, Some(at), &path).unwrap();
+        assert_eq!(before.commits[before.lines[0] as usize].before, None, "the file began there");
+        assert_eq!(&*read(&g, Some(at), &path).unwrap().lines[0], "one");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

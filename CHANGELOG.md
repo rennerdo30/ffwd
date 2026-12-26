@@ -4,6 +4,10 @@
 
 - **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
 - **Several commits at once** in the history: pick them with `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or the right-click menu, then cherry-pick, revert, squash or drop them. Squash and drop open the interactive rebase with everything prepared.
+- **Files at an older commit:** browse all files of a commit, or show one file, its blame or its history as they were then, from the right-click menu of a commit, a file or a row in a file's history.
+- **Blame before a change:** click the commit beside a blamed line to see the file as it was before, also through renames. Arrows (or `[` and `]`) go back and forward.
+- **Fix, Files kept showing old text** after an open file was saved in an editor. The file, its blame and its history now follow.
+- **Fix, blame of a new file** said "Blame is loading…" forever.
 - **Create worktrees:** from a commit, a branch or a remote branch, or with "New worktree…" in the palette. The new worktree opens in its own tab. A branch that another worktree has checked out opens that worktree instead of failing.
 - **Remove a worktree with its branch**, and forget one whose folder is gone (it kept its branch from being checked out).
 - **Fix, removing the worktree you are in** deleted its files and then failed. It is no longer offered there. The question also says that ignored files, such as a local `.env`, are deleted with the folder.

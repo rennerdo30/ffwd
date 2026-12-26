@@ -11,7 +11,7 @@ use crate::work::Msg;
 use ffwd_core::changes::{Entry as ChangeEntry, WorkStatus};
 use ffwd_core::conflict;
 use ffwd_core::diff::{Details, DiffLine, FileChange, FileDiff, LineKind};
-use ffwd_core::files::{Content, Tree};
+use ffwd_core::files::{Blame, BlameCommit, Content, Tree};
 use ffwd_core::git::Ran;
 use ffwd_core::hosting::{Ci, PullRequest};
 use ffwd_core::rebase::{Action as RebaseAction, Step as RebaseStep};
@@ -30,6 +30,7 @@ pub const SCREENS: &[&str] = &[
     "diff-split",
     "conflict",
     "files",
+    "files-blame",
     "settings",
     "agents",
     "palette",
@@ -347,7 +348,8 @@ fn chip_radius(&self) -> f32 {
     }
 }
 
-fn populate_files(ui: &mut Ui) {
+/// The Files view with a file open; `old`: as a commit has it, unmarked.
+fn populate_files(ui: &mut Ui, old: bool) {
     ui.r.files_view = true;
     let paths = [
         ("Cargo.toml", b'M'),
@@ -361,10 +363,10 @@ fn populate_files(ui: &mut Ui) {
         ("crates/ffwd-render/src/lib.rs", 0),
         ("docs/UI-DESIGN.md", 0),
     ];
-    let tree = Tree::build(paths.iter().map(|&(p, m)| (p.to_string(), m)));
+    let tree = Tree::build(paths.iter().map(|&(p, m)| (p.to_string(), if old { 0 } else { m })));
     let lower: Vec<(u32, Box<str>)> =
-        paths.iter().enumerate().map(|(i, &(p, _))| (i as u32 + 1, p.to_ascii_lowercase().into())).collect();
-    ui.on_tab_msg(1, Msg::FilesTree(Ok((Box::new(tree), lower))));
+        paths.iter().filter_map(|&(p, _)| Some((tree.find(p)?, p.to_ascii_lowercase().into()))).collect();
+    ui.on_tab_msg(1, Msg::FilesTree(None, Ok((Box::new(tree), lower))));
     let lines: Vec<Box<str>> = vec![
         "//! CPU canvas for the ffwd UI: solid fills and anti-aliased vectors.".into(),
         "".into(),
@@ -384,9 +386,30 @@ fn populate_files(ui: &mut Ui) {
         "}".into(),
     ];
     let blocks = vec![false; lines.len()];
-    ui.r.files.file = Some((1, "crates/ffwd-render/src/lib.rs".into()));
+    ui.demo_open_file("crates/ffwd-render/src/lib.rs");
     ui.r.files.content =
         Some(FileLoaded { content: Content { lines, binary: false, truncated: false, bytes: 420 }, blocks });
+}
+
+fn populate_blame(ui: &mut Ui) {
+    let line = |id: u8, author: &str, days: i64, summary: &str, before: Option<u8>| BlameCommit {
+        id: oid(id),
+        author: author.into(),
+        time: 1_795_780_000 - days * 86_400,
+        summary: summary.into(),
+        path: "crates/ffwd-render/src/lib.rs".into(),
+        before: before.map(|b| (oid(b), "crates/ffwd-render/src/lib.rs".into())),
+    };
+    ui.demo_files_at(oid(10));
+    ui.r.files.blame = Some(Blame {
+        commits: vec![
+            line(18, "Alex Rivera", 6, "Initial repository layout and damage-only canvas", None),
+            line(14, "Maya Lin", 1, "feat(reflog): highlight unreachable commits for recovery", Some(15)),
+            line(10, "Maya Lin", 0, "feat(sidebar): fold branch folders and remember state", Some(11)),
+        ],
+        lines: vec![0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 2, 2, 2, 0, 0],
+        origin: (1..=16).collect(),
+    });
 }
 
 fn populate_reflog(ui: &mut Ui) {
@@ -518,7 +541,13 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
             Ok(false)
         }
         "files" => {
-            populate_files(ui);
+            populate_files(ui, false);
+            Ok(false)
+        }
+        // Blame at an older commit, with somewhere to go back to.
+        "files-blame" => {
+            populate_files(ui, true);
+            populate_blame(ui);
             Ok(false)
         }
         "settings" => {

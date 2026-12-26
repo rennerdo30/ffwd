@@ -262,7 +262,7 @@ pub fn run(args: &Args, t0: Instant) -> i32 {
         let until = Instant::now() + Duration::from_secs(15);
         let mut opened = false;
         while let Ok((id, m)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            let tree = matches!(m, Msg::FilesTree(_));
+            let tree = matches!(m, Msg::FilesTree(..));
             let done = matches!(m, Msg::FileContent { .. } | Msg::FileBlame { .. } | Msg::FileHistory { .. });
             ui.on_tab_msg(id, m);
             if tree && !opened {

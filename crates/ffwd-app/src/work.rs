@@ -93,7 +93,8 @@ pub enum Msg {
         result: Result<(Vec<ffwd_core::conflict::Seg>, &'static str), String>,
     },
     /// The Files view's tree with each file's lowercase path for the filter.
-    FilesTree(crate::ui::FilesTreeResult),
+    /// Of a commit, or of the working tree (`None`).
+    FilesTree(Option<Oid>, crate::ui::FilesTreeResult),
     FileContent {
         seq: u64,
         result: Result<Box<crate::ui::FileLoaded>, String>,
@@ -104,7 +105,7 @@ pub enum Msg {
     },
     FileHistory {
         seq: u64,
-        result: Result<Vec<ffwd_core::Oid>, String>,
+        result: Result<Vec<ffwd_core::files::Version>, String>,
     },
     /// An operation for the activity log (FF-48).
     Activity(Box<crate::ui::ActivityEntry>),

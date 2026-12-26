@@ -3,9 +3,10 @@
 //! blame (author and commit per line) or history (the commits that
 //! changed it). Everything loads on workers; only visible rows paint.
 
+use super::files_at::Place;
 use super::*;
 use crate::highlight;
-use ffwd_core::files::{Blame, Content, Tree};
+use ffwd_core::files::{Blame, Content, Tree, Version};
 
 /// A listed tree with each file's lowercase path (for the filter).
 pub type TreeResult = Result<(Box<Tree>, Vec<(u32, Box<str>)>), String>;
@@ -30,6 +31,12 @@ pub enum FHit {
     Filter,
     Tab(FTab),
     History(usize),
+    /// The commit beside a blamed line.
+    Blame(usize),
+    Back,
+    Forward,
+    /// From an older commit back to the working tree.
+    Worktree,
 }
 
 /// The loaded content with each line's block-comment state.
@@ -39,7 +46,16 @@ pub struct Loaded {
 }
 
 pub struct Files {
+    /// The commit whose files show; `None`: the working tree.
+    pub at: Option<Oid>,
+    /// Places looked at before, and after going back.
+    pub back: Vec<Place>,
+    pub forward: Vec<Place>,
+    /// Show the open file in the next tree that arrives.
+    pub(super) reveal: bool,
     pub tree: Option<Box<Tree>>,
+    /// What `tree` is of.
+    tree_at: Option<Oid>,
     /// Lowercase path of every file node, for the filter: (node, path).
     lower: Vec<(u32, Box<str>)>,
     pub open: HashSet<u32>,
@@ -54,9 +70,11 @@ pub struct Files {
     pub tab: FTab,
     pub content: Option<Loaded>,
     pub blame: Option<Blame>,
-    pub history: Option<Vec<Oid>>,
+    pub history: Option<Vec<Version>>,
     pub hist_sel: usize,
-    ctop: usize,
+    pub(super) ctop: usize,
+    /// The file is read again: what shows stays until then.
+    again: bool,
     pub seq: u64,
     pub error: Option<String>,
     pub(super) hits: Vec<(Rect, FHit)>,
@@ -65,7 +83,12 @@ pub struct Files {
 impl Default for Files {
     fn default() -> Self {
         Files {
+            at: None,
+            back: Vec::new(),
+            forward: Vec::new(),
+            reveal: false,
             tree: None,
+            tree_at: None,
             lower: Vec::new(),
             open: HashSet::new(),
             rows: Vec::new(),
@@ -80,6 +103,7 @@ impl Default for Files {
             history: None,
             hist_sel: 0,
             ctop: 0,
+            again: false,
             seq: 0,
             error: None,
             hits: Vec::new(),
@@ -90,6 +114,8 @@ impl Default for Files {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FLayout {
     pub area: Rect,
+    /// Which commit the files are from (no height: the working tree).
+    pub banner: Rect,
     pub filter: Rect,
     pub tree: Rect,
     pub tabs: Rect,
@@ -154,21 +180,31 @@ impl Ui {
             None => ((area.w as f32 * 0.30) as i32).clamp(self.px(260.0), self.px(460.0)).min(area.w / 2),
         };
         let fh = self.px(40.0);
+        let bh = if self.r.files.at.is_some() { self.px(34.0) } else { 0 };
+        let (y, h) = (area.y + bh, area.h - bh);
         FLayout {
             area,
-            filter: Rect::new(area.x, area.y, tw, fh),
-            tree: Rect::new(area.x, area.y + fh, tw, area.h - fh),
-            tabs: Rect::new(area.x + tw, area.y, area.w - tw, self.px(34.0)),
-            pane: Rect::new(area.x + tw, area.y + self.px(34.0), area.w - tw, area.h - self.px(34.0)),
+            banner: Rect::new(area.x, area.y, area.w, bh),
+            filter: Rect::new(area.x, y, tw, fh),
+            tree: Rect::new(area.x, y + fh, tw, h - fh),
+            tabs: Rect::new(area.x + tw, y, area.w - tw, self.px(34.0)),
+            pane: Rect::new(area.x + tw, y + self.px(34.0), area.w - tw, h - self.px(34.0)),
         }
     }
 
-    fn files_dirty(&mut self) {
+    pub(super) fn files_dirty(&mut self) {
         let a = self.files_layout().area;
         self.damage.rects.push(a);
     }
 
+    /// The sidebar's Files: the working tree.
     pub fn enter_files(&mut self) {
+        self.show_files_view();
+        self.files_to_worktree();
+        self.load_files_tree();
+    }
+
+    pub(super) fn show_files_view(&mut self) {
         if !self.r.files_view {
             self.r.files_view = true;
             self.r.changes_view = false;
@@ -177,7 +213,6 @@ impl Ui {
             self.focus = Focus::List;
         }
         self.side_select("files");
-        self.load_files_tree();
         self.damage.full = true;
     }
 
@@ -191,6 +226,25 @@ impl Ui {
     pub(super) fn load_files_tree(&mut self) {
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(t.id);
+        let f = &self.r.files;
+        let at = f.at;
+        if at.is_some() && f.tree.is_some() && f.tree_at == at {
+            // A commit's files don't change.
+            return;
+        }
+        let with_paths = |t: Tree| {
+            let lower: Vec<(u32, Box<str>)> = (1..t.nodes.len() as u32)
+                .filter(|&i| !t.nodes[i as usize].dir)
+                .map(|i| (i, t.path(i).to_lowercase().into()))
+                .collect();
+            (Box::new(t), lower)
+        };
+        if let Some(id) = at {
+            return crate::work::spawn("files", &sink, move |sink| {
+                let r = ffwd_core::files::list_at(&g, id).map_err(|e| e.to_string()).map(with_paths);
+                sink(Msg::FilesTree(at, r));
+            });
+        }
         crate::work::spawn("files", &sink, move |sink| {
             // Change marks from the working tree's status.
             let marks: std::collections::HashMap<String, u8> = ffwd_core::changes::load(&g)
@@ -212,19 +266,16 @@ impl Ui {
                         .collect()
                 })
                 .unwrap_or_default();
-            let r = ffwd_core::files::list_worktree(&g, &marks).map_err(|e| e.to_string()).map(|t| {
-                let lower: Vec<(u32, Box<str>)> = (1..t.nodes.len() as u32)
-                    .filter(|&i| !t.nodes[i as usize].dir)
-                    .map(|i| (i, t.path(i).to_lowercase().into()))
-                    .collect();
-                (Box::new(t), lower)
-            });
-            sink(Msg::FilesTree(r));
+            let r = ffwd_core::files::list_worktree(&g, &marks).map_err(|e| e.to_string()).map(with_paths);
+            sink(Msg::FilesTree(None, r));
         });
     }
 
-    pub(super) fn on_files_tree(&mut self, r: TreeResult) {
+    pub(super) fn on_files_tree(&mut self, at: Option<Oid>, r: TreeResult) {
         let f = &mut self.r.files;
+        if at != f.at {
+            return;
+        }
         match r {
             Ok((t, lower)) => {
                 // Keep the open folders and the open file by path.
@@ -240,35 +291,80 @@ impl Ui {
                         f.open.insert(dirs[0]);
                     }
                 }
-                f.file = file_path.and_then(|p| t.find(&p).map(|i| (i, p)));
+                // Node 0: open, but not in this tree.
+                f.file = file_path.map(|p| (t.find(&p).unwrap_or(0), p));
                 f.tree = Some(t);
+                f.tree_at = at;
                 f.lower = lower;
                 f.error = None;
                 f.rebuild();
                 f.sel = f.sel.min(f.rows.len().saturating_sub(1));
+                if std::mem::take(&mut f.reveal) {
+                    self.reveal_open_file();
+                } else if at.is_none() {
+                    self.refresh_file();
+                }
             }
             Err(e) => f.error = Some(e),
         }
         self.files_dirty();
     }
 
+    /// A click or Enter on a file of the tree.
     fn open_file(&mut self, node: u32) {
-        let Some(t) = &self.r.files.tree else { return };
-        let path = t.path(node);
+        let f = &self.r.files;
+        let Some(t) = &f.tree else { return };
+        self.browse(Place { at: f.at, path: t.path(node), tab: f.tab, top: 0 });
+        self.r.files.focus = FFocus::Tree;
+    }
+
+    pub(super) fn close_file(&mut self) {
         let f = &mut self.r.files;
-        f.file = Some((node, path.clone()));
+        f.file = None;
         f.content = None;
         f.blame = None;
         f.history = None;
-        f.ctop = 0;
-        f.hist_sel = 0;
         f.seq += 1;
-        let seq = f.seq;
+    }
+
+    /// Opens `path` of the commit (or working tree) that shows.
+    pub(super) fn open_path(&mut self, path: &str, top: usize) {
+        self.close_file();
+        let f = &mut self.r.files;
+        let node = f.tree.as_ref().and_then(|t| t.find(path)).unwrap_or(0);
+        f.file = Some((node, path.to_string()));
+        f.ctop = top;
+        f.hist_sel = 0;
+        f.error = None;
+        f.again = false;
+        self.read_file();
+        // Blame and history load once their tab is shown.
+        self.load_file_tab();
+        self.files_dirty();
+    }
+
+    /// The working tree may have moved on: reads the open file again. What
+    /// shows stays until the new version is there.
+    fn refresh_file(&mut self) {
+        let f = &mut self.r.files;
+        if f.file.is_none() || f.content.is_none() {
+            return;
+        }
+        f.seq += 1;
+        f.again = true;
+        self.read_file();
+        self.load_file_tab();
+    }
+
+    fn read_file(&mut self) {
+        let f = &self.r.files;
+        let Some((_, path)) = f.file.clone() else { return };
+        let (seq, at) = (f.seq, f.at);
         let (Some(g), Some(tab)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(tab.id);
         let p = path.clone();
         crate::work::spawn("file", &sink, move |sink| {
-            let r = ffwd_core::files::read(&g, None, &p).map(|content| {
+            let r = ffwd_core::files::read(&g, at, &p).map(|content| {
                 let lang = highlight::lang_for(&p);
                 let mut st = false;
                 let blocks = content
@@ -286,25 +382,25 @@ impl Ui {
             });
             sink(Msg::FileContent { seq, result: r });
         });
-        // Blame and history load once their tab is shown.
-        self.load_file_tab();
-        self.files_dirty();
     }
 
     /// Loads what the current tab needs (blame, history) once.
     fn load_file_tab(&mut self) {
         let f = &self.r.files;
         let Some((_, path)) = f.file.clone() else { return };
-        let (seq, tab) = (f.seq, f.tab);
+        let (seq, tab, at, again) = (f.seq, f.tab, f.at, f.again);
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(t.id);
         match tab {
-            FTab::Blame if f.blame.is_none() => crate::work::spawn("blame", &sink, move |sink| {
-                let r = ffwd_core::files::blame(&g, None, &path).map(Box::new).map_err(|e| e.to_string());
+            FTab::Blame if f.blame.is_none() || again => crate::work::spawn("blame", &sink, move |sink| {
+                let r = ffwd_core::files::blame(&g, at, &path).map(Box::new).map_err(|e| match e.to_string() {
+                    e if e.contains("no such path") => format!("{path} is not in any commit yet"),
+                    e => e,
+                });
                 sink(Msg::FileBlame { seq, result: r });
             }),
-            FTab::History if f.history.is_none() => crate::work::spawn("file-history", &sink, move |sink| {
-                let r = ffwd_core::files::history(&g, &path).map_err(|e| e.to_string());
+            FTab::History if f.history.is_none() || again => crate::work::spawn("file-history", &sink, move |sink| {
+                let r = ffwd_core::files::history(&g, at, &path).map_err(|e| e.to_string());
                 sink(Msg::FileHistory { seq, result: r });
             }),
             _ => {}
@@ -317,8 +413,22 @@ impl Ui {
             return;
         }
         match r {
-            Ok(l) => f.content = Some(*l),
-            Err(e) => f.error = Some(e),
+            Ok(l) => {
+                f.content = Some(*l);
+                if std::mem::take(&mut f.again) {
+                    // The tabs not shown read theirs again when they are.
+                    if f.tab != FTab::Blame {
+                        f.blame = None;
+                    }
+                    if f.tab != FTab::History {
+                        f.history = None;
+                    }
+                }
+            }
+            Err(e) => {
+                f.content = None;
+                f.error = Some(e);
+            }
         }
         let p = self.files_layout().pane;
         self.damage.rects.push(p);
@@ -337,13 +447,16 @@ impl Ui {
         self.damage.rects.push(p);
     }
 
-    pub(super) fn on_file_history(&mut self, seq: u64, r: Result<Vec<Oid>, String>) {
+    pub(super) fn on_file_history(&mut self, seq: u64, r: Result<Vec<Version>, String>) {
         let f = &mut self.r.files;
         if seq != f.seq {
             return;
         }
         match r {
-            Ok(h) => f.history = Some(h),
+            Ok(h) => {
+                f.hist_sel = f.hist_sel.min(h.len().saturating_sub(1));
+                f.history = Some(h);
+            }
             Err(e) => f.error = Some(e),
         }
         let p = self.files_layout().pane;
@@ -351,8 +464,12 @@ impl Ui {
     }
 
     fn set_file_tab(&mut self, t: FTab) {
-        self.r.files.tab = t;
-        self.r.files.ctop = 0;
+        let f = &mut self.r.files;
+        // Content and blame are the same lines.
+        if (f.tab == FTab::History) != (t == FTab::History) {
+            f.ctop = 0;
+        }
+        f.tab = t;
         self.load_file_tab();
         self.files_dirty();
     }
@@ -393,7 +510,7 @@ impl Ui {
     }
 
     fn jump_to_history_commit(&mut self) {
-        let Some(id) = self.r.files.history.as_ref().and_then(|h| h.get(self.r.files.hist_sel)).copied() else {
+        let Some(id) = self.r.files.history.as_ref().and_then(|h| h.get(self.r.files.hist_sel)).map(|v| v.id) else {
             return;
         };
         match self.r.by_id.get(&id) {
@@ -487,6 +604,8 @@ impl Ui {
             }
             FFocus::Pane => match k {
                 Key::Tab | Key::Esc | Key::Left => f.focus = FFocus::Tree,
+                Key::Backspace | Key::Char('[') => self.files_step(true),
+                Key::Char(']') => self.files_step(false),
                 Key::Char('c') | Key::Char('1') => self.set_file_tab(FTab::Content),
                 Key::Char('b') | Key::Char('2') => self.set_file_tab(FTab::Blame),
                 Key::Char('h') | Key::Char('3') => self.set_file_tab(FTab::History),
@@ -549,6 +668,18 @@ impl Ui {
                     self.jump_to_history_commit();
                 }
             }
+            Some(FHit::Blame(k)) => {
+                self.r.files.focus = FFocus::Pane;
+                self.files_dirty();
+                let items = self.blame_menu(k);
+                if !items.is_empty() {
+                    self.open_menu(x, y, items);
+                }
+                return true;
+            }
+            Some(FHit::Back) => self.files_step(true),
+            Some(FHit::Forward) => self.files_step(false),
+            Some(FHit::Worktree) => self.files_to_worktree(),
             None if l.pane.contains(x, y) => self.r.files.focus = FFocus::Pane,
             None => {}
         }
@@ -586,9 +717,24 @@ impl Ui {
     /// Opens the folders above `path`, selects it and opens it. False
     /// when the path is not in the tree.
     pub fn reveal_file(&mut self, path: &str) -> bool {
+        let Some(id) = self.reveal_path(path) else { return false };
+        self.open_file(id);
+        true
+    }
+
+    /// Shows the open file in the tree, when it is there.
+    pub(super) fn reveal_open_file(&mut self) {
+        if let Some((_, path)) = self.r.files.file.clone() {
+            let focus = self.r.files.focus;
+            self.reveal_path(&path);
+            self.r.files.focus = focus;
+        }
+    }
+
+    fn reveal_path(&mut self, path: &str) -> Option<u32> {
         let f = &mut self.r.files;
-        let Some(t) = &f.tree else { return false };
-        let Some(id) = t.find(path).filter(|&i| !t.nodes[i as usize].dir) else { return false };
+        let t = f.tree.as_ref()?;
+        let id = t.find(path).filter(|&i| !t.nodes[i as usize].dir)?;
         let mut a = t.nodes[id as usize].parent;
         while a != 0 {
             f.open.insert(a);
@@ -596,11 +742,10 @@ impl Ui {
         }
         f.filter = TextField::default();
         f.rebuild();
-        let Some(i) = f.rows.iter().position(|r| r.0 == id) else { return false };
+        let i = f.rows.iter().position(|r| r.0 == id)?;
         f.focus = FFocus::Tree;
         self.select_tree(i);
-        self.open_file(id);
-        true
+        Some(id)
     }
 
     /// Snapshot mode: shows tab `name` (content, blame, history).
@@ -638,9 +783,10 @@ impl Ui {
         let l = self.files_layout();
         let mut hits: Vec<(Rect, FHit)> = Vec::new();
         let (ui, semi) = (self.f.ui, self.f.semi);
+        self.paint_files_banner(cv, l.banner, &mut hits);
         // Filter field: borderless recessed input at rest, hairline on hover, accent on focus.
         cv.fill(Rect::new(l.filter.x, l.filter.y, l.filter.w, l.filter.h + l.tree.h), BG());
-        cv.fill(Rect::new(l.tree.right() - 1, l.area.y, 1, l.area.h), BORDER_SOFT());
+        cv.fill(Rect::new(l.tree.right() - 1, l.filter.y, 1, l.filter.h + l.tree.h), BORDER_SOFT());
         let ff = l.filter.inset(self.px(10.0), self.px(6.0));
         let typing = self.r.files.focus == FFocus::Filter;
         let filter_hot = self.is_hot(Hot::Files(hits.len()));
@@ -773,12 +919,13 @@ impl Ui {
                 x += w + self.pf(4.0);
             }
         }
+        self.paint_files_steps(cv, l.tabs, &mut hits);
         // Pane.
         cv.fill(l.pane, BG());
         if path.is_some() {
             match self.r.files.tab {
                 FTab::History => self.paint_file_history(cv, l.pane, &mut hits),
-                tab => self.paint_file_lines(cv, l.pane, tab == FTab::Blame),
+                tab => self.paint_file_lines(cv, l.pane, tab == FTab::Blame, &mut hits),
             }
         } else {
             let t = "Pick a file on the left: ↑↓ move, → opens folders, Enter opens a file, typing filters";
@@ -796,7 +943,7 @@ impl Ui {
         self.r.files.hits = hits;
     }
 
-    fn paint_file_lines(&mut self, cv: &mut Canvas, r: Rect, blame: bool) {
+    fn paint_file_lines(&mut self, cv: &mut Canvas, r: Rect, blame: bool, hits: &mut Vec<(Rect, FHit)>) {
         let (ui, mono) = (self.f.ui, self.f.mono);
         let Some(loaded) = self.r.files.content.take() else {
             let t = self.r.files.error.clone().unwrap_or_else(|| "Loading…".into());
@@ -843,6 +990,12 @@ impl Ui {
         for (k, line) in loaded.content.lines.iter().enumerate().skip(top).take(fit) {
             let y = r.y + (k - top) as i32 * lh;
             let row = Rect::new(r.x, y, r.w, lh);
+            // Click targets for every line, also outside the repainted part.
+            let mut hot = false;
+            if blame_data.as_ref().is_some_and(|b| k < b.lines.len()) {
+                hot = self.is_hot(Hot::Files(hits.len()));
+                hits.push((Rect::new(r.x, y, blame_w as i32, lh).intersect(r), FHit::Blame(k)));
+            }
             if clip.intersect(row).is_empty() {
                 continue;
             }
@@ -856,13 +1009,17 @@ impl Ui {
                 let starts = |j: usize| j == 0 || b.lines.get(j - 1) != Some(&b.lines[j]);
                 let first = k == top || starts(k);
                 let second = !first && (k - 1 == top || starts(k - 1));
-                let band = if ci % 2 == 0 { BG_SIDEBAR() } else { BG_PANEL() };
+                let band = match ci % 2 {
+                    _ if hot => BG_HOVER(),
+                    0 => BG_SIDEBAR(),
+                    _ => BG_PANEL(),
+                };
                 cv.fill(Rect::new(r.x, y, blame_w as i32, lh), band);
                 if k > 0 && starts(k) {
                     cv.fill(Rect::new(r.x, y, blame_w as i32, 1), BORDER_SOFT());
                 }
                 let (font, text, color) = if first {
-                    let when = fmt::relative(c.time, now_secs(), self.r.tz);
+                    let when = fmt::relative(c.time, self.now, self.r.tz);
                     let sha = c.id.short(7);
                     if sha.bytes().all(|b| b == b'0') {
                         (ui, "Not committed yet".to_string(), MOD())
@@ -897,13 +1054,14 @@ impl Ui {
             self.draw_code(cv, tx, lb, row, &text, TEXT_2(), r.right() as f32 - tx - self.pf(12.0), lang, st, &[]);
         }
         if blame && blame_data.is_none() {
+            let why = self.r.files.error.clone().unwrap_or_else(|| "Blame is loading…".into());
             self.te.draw(
                 cv,
                 ui,
                 self.pf(11.5),
                 r.x as f32 + self.pf(10.0),
                 r.y as f32 + self.pf(16.0),
-                "Blame is loading…",
+                &why,
                 TEXT_4(),
                 blame_w,
             );
@@ -959,7 +1117,7 @@ impl Ui {
         let top = self.r.files.ctop.min(h.len().saturating_sub(1));
         let sel = self.r.files.hist_sel;
         let focus = self.r.files.focus == FFocus::Pane;
-        for (k, id) in h.iter().enumerate().skip(top).take(fit) {
+        for (k, Version { id, .. }) in h.iter().enumerate().skip(top).take(fit) {
             let y = r.y + (k - top) as i32 * rh;
             let row = Rect::new(r.x + self.px(8.0), y + self.px(2.0), r.w - self.px(16.0), rh - self.px(4.0));
             if k == sel {
@@ -973,7 +1131,7 @@ impl Ui {
             self.te.draw(cv, mono, self.pf(11.5), x0, b, &id.short(8), TEXT_3(), self.pf(70.0));
             match c {
                 Some(c) => {
-                    let when = fmt::relative(c.time, now_secs(), self.r.tz);
+                    let when = fmt::relative(c.time, self.now, self.r.tz);
                     let right = format!("{} · {when}", c.author);
                     let rw = self.te.measure(ui, self.pf(11.5), &right);
                     self.te.draw(
