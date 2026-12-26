@@ -986,15 +986,19 @@ impl Ui {
             let n = fmt::num(self.r.refs.worktrees.len());
             if header(&mut v, "Worktrees", "h:worktrees", n) {
                 let here = self.r.git.as_ref().map(|g| g.root.clone());
-                for (k, w) in self.r.refs.worktrees.iter().enumerate() {
-                    let name = w.rsplit(['/', '\\']).next().unwrap_or(w);
+                for w in &self.r.refs.worktrees {
+                    let path = &*w.path;
+                    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
                     if matches(name) {
-                        let mut it = SideItem::new(0, SideKind::Worktree, name, format!("w:{w}"));
+                        let mut it = SideItem::new(0, SideKind::Worktree, name, format!("w:{path}"));
                         // Its branch, unless the name already says it
                         // (agent worktrees: agent/<folder>).
-                        let b = self.r.refs.worktree_branches.get(k).map(|b| b.to_string()).unwrap_or_default();
+                        let b = w.branch.to_string();
                         it.age = if b.rsplit('/').next() == Some(name) { String::new() } else { b };
-                        it.current = here.as_ref().is_some_and(|h| same_path(h, std::path::Path::new(&**w)));
+                        it.current = here.as_ref().is_some_and(|h| same_path(h, std::path::Path::new(path)));
+                        if w.missing {
+                            it.badge = "missing".into();
+                        }
                         v.push(it);
                     }
                 }

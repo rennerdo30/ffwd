@@ -195,6 +195,15 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Move:** `git mv`, so `.gitmodules`, the index and the checkout follow, and missing folders are created. It refuses while the submodule has uncommitted or unpushed work, or while `.gitmodules` has unstaged edits, and says which.
 - **Relative and absolute URLs:** rewritten in `.gitmodules`, then `git submodule sync --recursive`. The `.gitmodules` change waits in Local Changes to be committed.
 
+## Worktrees (FF-45)
+
+- **Create:** "New worktree here…" in a commit's menu, "Open <branch> in a new worktree…" in the menu of a branch or remote branch, "New worktree…" in the menu of the Worktrees section or a worktree, and in the palette.
+  - The dialog asks for the new branch (when it needs one) and the folder. ffwd suggests a folder next to the main worktree, named after both; it follows the branch name until you type your own.
+  - The new worktree opens in a tab of its own. When Git refuses, the dialog stays open with the reason, and no half-made branch is left behind.
+- **A branch is checked out in one place only.** In the menu of a branch that another worktree has, **Open its worktree <folder>** takes the place of Checkout, and a double click or a checkout opens that worktree's tab.
+- **Remove:** alone, or with its branch. Git refuses a worktree with changes or untracked files, and a branch with commits of its own is always kept. The question says that ignored files (build output, a local `.env`) are deleted with the folder. Its tab closes. The worktree you are in is not offered: from inside, Git deletes the files and then fails.
+- **Missing:** a worktree whose folder was deleted by hand is marked, since Git still counts its branch as checked out. **Forget it** removes the record and frees the branch.
+
 ## AI commit messages (FF-50)
 
 - **Off by default.** Settings → General has **AI endpoint** (an OpenAI-compatible base URL such as `http://localhost:11434/v1` for Ollama), **AI model**, and **AI key variable**: the name of an environment variable that holds a key. The key itself is never stored in settings. All three can be set per repository.

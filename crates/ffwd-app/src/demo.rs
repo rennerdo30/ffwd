@@ -18,6 +18,7 @@ use ffwd_core::rebase::{Action as RebaseAction, Step as RebaseStep};
 use ffwd_core::reflog::Entry as ReflogEntry;
 use ffwd_core::refs::{Ref, RefKind, Refs, StatusSummary};
 use ffwd_core::remotes::Remote;
+use ffwd_core::worktrees::Worktree;
 use ffwd_core::{Commit, Oid};
 
 /// Every built-in screen rendered by `--snapshot-ui`.
@@ -34,6 +35,7 @@ pub const SCREENS: &[&str] = &[
     "palette",
     "dialog",
     "dialog-tag",
+    "dialog-worktree",
     "activity",
     "reflog",
     "rebase",
@@ -113,8 +115,10 @@ pub fn populate(ui: &mut Ui) {
             rref(RefKind::Stash, "stash@{0}", 3, false, None, 0, 0, 50),
         ],
         stashes: vec![("stash@{0}".into(), "WIP on main: sidebar density tokens".into())],
-        worktrees: vec!["/demo/ffwd".into(), "/demo/ffwd-wt/ui-kit".into()],
-        worktree_branches: vec!["main".into(), "feature/ui-kit".into()],
+        worktrees: vec![
+            Worktree { path: "/demo/ffwd".into(), branch: "main".into(), missing: false },
+            Worktree { path: "/demo/ffwd-wt/ui-kit".into(), branch: "feature/ui-kit".into(), missing: false },
+        ],
         remotes: vec![Remote {
             name: "origin".into(),
             fetch_url: "https://github.com/example/ffwd.git".into(),
@@ -535,6 +539,10 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         }
         "dialog-tag" => {
             ui.demo_tag_dialog(oid(1).to_string());
+            Ok(false)
+        }
+        "dialog-worktree" => {
+            ui.demo_worktree_dialog();
             Ok(false)
         }
         "activity" => {

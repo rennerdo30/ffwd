@@ -373,7 +373,8 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             | R::DeleteMany(..)
             | R::DeleteRemoteMany(..)
             | R::StashDropMany(_)
-            | R::WorktreeRemove(_) => Glyph::Trash,
+            | R::WorktreeRemove(..) => Glyph::Trash,
+            R::WorktreeAdd(..) => Glyph::Folder,
             R::CreateTag(..) => Glyph::Tag,
             R::Merge(..) => Glyph::Merge,
             R::Rebase(_) => Glyph::Rebase,
@@ -423,6 +424,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::RebaseFrom(_) | M::Together(_, ffwd_core::rebase::Together::Squash) => Some(Glyph::Plan),
         M::Together(..) => Some(Glyph::Trash),
         M::NewTag(_) | M::ShowTag(_) => Some(Glyph::Tag),
+        M::NewWorktree(_) => Some(Glyph::Folder),
         M::PickCommits(v) if v.is_empty() => Some(Glyph::Close),
         M::PickCommits(_) => Some(Glyph::Check),
         M::OpenSubmodule(_) => Some(Glyph::Submodule),
