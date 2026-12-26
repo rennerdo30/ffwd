@@ -56,6 +56,8 @@ pub use files_view::{Loaded as FileLoaded, TreeResult as FilesTreeResult};
 mod icons;
 #[path = "ui_menu.rs"]
 mod menu;
+#[path = "ui_message.rs"]
+mod message;
 pub use icons::Glyph;
 #[path = "ui_search.rs"]
 mod search_view;
@@ -322,6 +324,8 @@ enum PAction {
     Command(&'static str),
     InstallUpdate,
     OpenRepo(PathBuf),
+    CoAuthor(String),
+    Message(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -330,6 +334,10 @@ enum PMode {
     Jump,
     /// Repositories to open in a tab.
     Repos,
+    /// Co-authors for the next commit.
+    People,
+    /// Recent commit messages.
+    Messages,
 }
 
 pub struct Palette {
@@ -358,6 +366,8 @@ const CMD_WORKTREE: &str = "New worktree…";
 const CMD_PICK: &str = "Cherry-pick the selected commits";
 const CMD_REVERT: &str = "Revert the selected commits";
 const CMD_STASH: &str = "Stash changes";
+const CMD_CO_AUTHOR: &str = "Add a co-author to the next commit…";
+const CMD_RECENT: &str = "Use a recent commit message…";
 const CMD_PATCH_UNSTAGED: &str = "Copy unstaged changes as patch";
 const CMD_PATCH_STAGED: &str = "Copy staged changes as patch";
 const CMD_APPLY_CLIP: &str = "Apply patch from the clipboard";
@@ -407,6 +417,8 @@ const COMMANDS: &[(&str, &str)] = &[
     (CMD_REVERT, ""),
     (CMD_REBASE_I, "Ctrl Shift R"),
     (CMD_STASH, "Ctrl Shift S"),
+    (CMD_CO_AUTHOR, ""),
+    (CMD_RECENT, ""),
     (CMD_PATCH_UNSTAGED, ""),
     (CMD_PATCH_STAGED, ""),
     (CMD_APPLY_CLIP, ""),
@@ -741,6 +753,8 @@ pub struct Ui {
     pub click_mods: (bool, bool),
     /// The worktree that is being removed: its tab goes with it.
     removing: Option<PathBuf>,
+    /// Who the picker for co-authors suggests.
+    people: Vec<String>,
     /// The notice says how many are picked.
     pick_notice: bool,
     cursor: Cursor,
@@ -954,6 +968,7 @@ impl Ui {
             last_click: None,
             click_mods: (false, false),
             pick_notice: false,
+            people: Vec::new(),
             removing: None,
             cursor: Cursor::Default,
             pointer_at: None,
@@ -1840,6 +1855,7 @@ impl Ui {
             Msg::Ignored(r) => self.on_ignored(r),
             Msg::ChangesDiff { seq, result } => self.on_changes_diff(seq, result),
             Msg::ChangesOp { commit, result } => self.on_changes_op(commit, result),
+            Msg::MessageSetup(s) => self.on_message_setup(s),
             Msg::LastMessage(m) => self.on_last_message(m),
             Msg::Discarded(b) => self.r.changes.undo.push(b),
             Msg::RefOp(r, back) => self.on_refop(r, back),
@@ -2827,6 +2843,18 @@ impl Ui {
     }
 
     fn filter_palette(&mut self) {
+        if let Some((mode, q)) = self.palette.as_ref().map(|p| (p.mode, p.input.text().to_string()))
+            && matches!(mode, PMode::People | PMode::Messages)
+        {
+            let items = self.picker_items(mode, &q);
+            if let Some(p) = &mut self.palette {
+                p.items = items;
+                p.sel = 0;
+            }
+            let r = self.palette_rect(10);
+            self.damage.rects.push(r);
+            return;
+        }
         let Some(p) = &mut self.palette else { return };
         let q = p.input.text().to_lowercase();
         let mut scored: Vec<(i32, PItem)> = Vec::new();
@@ -3291,6 +3319,11 @@ impl Ui {
             CMD_CREATE_PR => self.create_pr(),
             CMD_REFLOG => self.enter_reflog(),
             CMD_AI_COMMIT => self.ai_draft(),
+            CMD_CO_AUTHOR | CMD_RECENT => {
+                self.enter_changes();
+                let co = c == CMD_CO_AUTHOR;
+                self.message_act(if co { message::MessageAct::AddCoAuthor } else { message::MessageAct::Recent });
+            }
             CMD_WORKTREE => {
                 let from = self.head_source();
                 self.open_worktree_dialog(from);
@@ -3421,6 +3454,8 @@ impl Ui {
                     Some(PAction::Command(c)) => self.run_command(c),
                     Some(PAction::InstallUpdate) => self.request_update_install(),
                     Some(PAction::OpenRepo(path)) => self.open_tab(path),
+                    Some(PAction::CoAuthor(p)) => self.add_co_author(p),
+                    Some(PAction::Message(m)) => self.use_message(&m),
                     None => {}
                 }
             }
@@ -5307,11 +5342,7 @@ impl Ui {
                 self.pf(15.0),
                 qx + self.pf(6.0),
                 base,
-                if mode == PMode::Repos {
-                    "Open a repository: type its name or a folder path"
-                } else {
-                    "Type a branch, tag, SHA or command"
-                },
+                Self::picker_hint(mode),
                 TEXT_3(),
                 r.w as f32 - self.pf(80.0),
             );
@@ -5388,6 +5419,13 @@ impl Ui {
                 let body = Rect::new((icx - w / 2.0) as i32, (cy - h / 2.0 + self.pf(1.0)) as i32, w as i32, h as i32);
                 cv.fill(Rect::new(body.x, body.y - self.px(2.0), (w * 0.45) as i32, self.px(3.0)), TEXT_3());
                 cv.round_border(body, self.pf(2.0), TEXT_3(), if k == sel { BG_SELECT() } else { BG_INPUT() });
+            } else if mode == PMode::People {
+                let ini = fmt::initials(label);
+                let w = self.te.measure(semi, self.pf(8.5), &ini);
+                cv.fill_circle(icx, cy, self.pf(9.0), crate::theme::avatar(label));
+                self.te.draw(cv, semi, self.pf(8.5), icx - w / 2.0, cy + self.pf(3.0), &ini, 0xffffff, w + 2.0);
+            } else if mode == PMode::Messages {
+                self.glyph(cv, Glyph::Clock, icx, cy, self.pf(6.0), TEXT_3());
             } else {
                 self.branch_icon(cv, icx, cy, color);
             }
@@ -5546,6 +5584,9 @@ mod file_pick_tests;
 #[cfg(test)]
 #[path = "ui_files_tests.rs"]
 mod files_tests;
+#[cfg(test)]
+#[path = "ui_message_tests.rs"]
+mod message_tests;
 #[cfg(test)]
 #[path = "ui_reload_tests.rs"]
 mod reload_tests;

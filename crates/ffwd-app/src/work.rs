@@ -181,6 +181,8 @@ pub enum Msg {
     },
     /// What a discard removed (for Ctrl+Z).
     Discarded(ffwd_core::changes::Backup),
+    /// Who commits, and the commit template.
+    MessageSetup(ffwd_core::message::Setup),
     /// The last commit's message, for amend.
     LastMessage(String),
     /// A repository's own settings file, read on a worker.

@@ -101,6 +101,14 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - `I` adds an untracked file to `.gitignore`.
   - `Ctrl+R` cycles through the last 20 commit messages.
 - **Amend** fills an empty message with the last commit's message. **Skip hooks** commits with `--no-verify`.
+- **The message's options** are in the **…** menu beside the checkboxes:
+  - **Recent messages…** lists the last 20 with a search; `Ctrl+R` goes through them without it.
+  - **Add a co-author…** suggests earlier co-authors, then the authors of the history, the busiest first. `Name <mail>` adds anybody else. They count for the next commit only.
+  - **Sign off commits here** adds `Signed-off-by` to every commit in this repository until it is switched off.
+  - What will be added to the message shows as chips above the buttons; a click on one takes it away. The lines go into the block of trailers at the end, and nobody is added twice.
+  - **Template:** `commit.template` is put into the empty fields once per commit, without its comment lines. A message that is still the template is not committed. **Use the commit template** brings it back.
+- **Every line is kept,** also one that starts with `#` (FF-79).
+- **The description** shows at least three lines and grows with its text to twelve, unless the box was dragged to another size.
 - **Hook failures** show their message above the Commit button, and the message stays.
 - **Fresh state:**
   - the view reloads when the window gets the focus back, and after every operation;

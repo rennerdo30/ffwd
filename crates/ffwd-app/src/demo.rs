@@ -27,6 +27,7 @@ pub const SCREENS: &[&str] = &[
     "changes",
     "changes-picked",
     "changes-several",
+    "changes-message",
     "diff-split",
     "conflict",
     "files",
@@ -528,6 +529,12 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         "changes-picked" => {
             populate_changes(ui, false);
             ui.demo_pick_lines(&[4, 6]);
+            Ok(false)
+        }
+        // A message with a co-author, signed off.
+        "changes-message" => {
+            populate_changes(ui, false);
+            ui.demo_message();
             Ok(false)
         }
         // Two of three files picked, about to be stashed.
