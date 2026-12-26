@@ -12,7 +12,7 @@ Labels show the checked-out branch, local and remote branches and tags. Commits 
 
 ![Unstaged and staged files, the selected file's diff and the commit box](images/changes-dark.png)
 
-Stage whole files, hunks or single lines. The commit box has Amend, Skip hooks, Push after commit and an AI draft.
+Stage whole files, hunks or single lines. The commit box has Amend, Skip hooks, Push after commit and an AI draft; co-authors, signing off, templates and recent messages are in its **…** menu.
 
 ## Side by side, light theme
 
@@ -26,7 +26,7 @@ Diffs show unified or side by side, with syntax colours and word highlights. The
 
 ## How they are made
 
-The images come from version 0.2.0-beta.14, at 1600 × 1000 pixels and 125 % scale, in a throwaway clone of this repository at `v0.2.0-beta.13` with a few local edits:
+The images come from version 0.2.0-beta.15, at 1600 × 1000 pixels and 125 % scale, in a throwaway clone of this repository at `v0.2.0-beta.13` with a few local edits:
 
 ```sh
 ffwd <clone> --snapshot history-dark.png --size 1600x1000 --scale 1.25 --theme dark --select 0 --file 5
