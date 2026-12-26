@@ -16,6 +16,7 @@ pub mod git;
 pub mod graph;
 pub mod hosting;
 pub mod log;
+pub mod message;
 pub mod ops;
 pub mod patches;
 pub mod rebase;

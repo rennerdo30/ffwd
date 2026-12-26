@@ -59,10 +59,10 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Hide untracked (remembered), show ignored files | **Built** | The Unstaged list's **…**: hide untracked files (the header counts them), show ignored files (a wholly ignored folder is one row, letter I); both remembered |
 | Add to `.gitignore` (file, folder, pattern), template picker | Partial | Adding a file (`I`) is built |
 | Commit, amend (shows the last commit's changes), commit and push, push after commit | Partial | Commit and amend (fills the last message) are built; the **Push** checkbox under the message pushes after each commit (remembered) |
-| Subject length reminder and limit, wrap at ruler, auto-growing description | Partial | The length reminder (50, 72) is built |
+| Subject length reminder and limit, wrap at ruler, auto-growing description | Partial | The length reminder (50, 72) and a description that grows with its text are built |
 | Spell check of the message | M2 | |
-| Recent messages, commit templates, `prepare-commit-msg` draft | Partial | Recent messages (`Ctrl+R`, the last 20) are built |
-| `Co-authored-by` autocomplete, `--signoff` | M2 | `--signoff` is ready in the core; the commit box has no switch for it yet |
+| Recent messages, commit templates, `prepare-commit-msg` draft | Partial | Recent messages (`Ctrl+R`, or a searchable list of the last 20) and `commit.template` are built |
+| `Co-authored-by` autocomplete, `--signoff` | **Built** | In the commit box's **…** menu: co-authors from the history or typed as `Name <mail>`; signing off is remembered per repository. Both show as chips |
 | GPG and SSH signing | M1 | Through `git`, so the user's config applies |
 | Skip hooks; show the hook's output; keep the message when a hook fails | **Built** | |
 | Warning for large files not in LFS | M2 | |

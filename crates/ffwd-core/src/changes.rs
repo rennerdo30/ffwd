@@ -684,7 +684,8 @@ pub fn commit(git: &Git, message: &str, opts: &CommitOptions) -> Result<String, 
     if message.trim().is_empty() && !opts.amend {
         return Err("the commit message is empty".into());
     }
-    let mut args = vec!["commit", "--cleanup=strip", "-F", "-"];
+    // Lines that start with # belong to the message (FF-79).
+    let mut args = vec!["commit", "--cleanup=whitespace", "-F", "-"];
     if opts.amend {
         args.push("--amend");
     }
@@ -1091,6 +1092,18 @@ u UU N... 100644 100644 100644 100644 e f g conflict.txt\0\
         discard_parts(&g, &e, &part(&g, &e, Side::Unstaged, 0, Some(&[x]))).unwrap();
         assert_eq!(read(&g, "f.txt"), "a\r\nb\r\nc\r\nstaged\r\ny\r\n");
         assert_eq!(g.output(&["show", ":f.txt"]).unwrap(), index);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every line of the message is the user's, also one that starts with #.
+    #[test]
+    fn a_message_keeps_its_lines() {
+        let (dir, g) = repo("message-lines");
+        std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+        g.output(&["add", "."]).unwrap();
+        let text = "#12: first\n\n# Why\n\n#13 is fixed, too\n- one";
+        commit(&g, text, &CommitOptions::default()).unwrap();
+        assert_eq!(last_message(&g).unwrap(), text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

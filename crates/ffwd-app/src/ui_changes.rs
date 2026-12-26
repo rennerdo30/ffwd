@@ -32,6 +32,11 @@ pub enum CHit {
     SkipHooks,
     /// The Unstaged list's options (`…`): show or hide untracked files.
     ListOptions,
+    /// The message's options (`…`): recent, template, co-authors, sign-off.
+    MessageOptions,
+    /// The chips of what is added to the message.
+    DropSignOff,
+    DropCoAuthor(usize),
     /// Push after the commit (FF-35; remembered as `commit.push`).
     PushAfter,
     StageLines,
@@ -54,6 +59,13 @@ pub(super) enum Armed {
     Files(Vec<String>),
     Parts(Box<Entry>, Vec<Part>),
 }
+
+/// Lines the description shows: at least and at most, while the user has
+/// not dragged the box to a size of their own.
+const DESC_LINES: [usize; 2] = [3, 12];
+
+/// The row of chips in the commit box.
+const CHIPS_ROW: f32 = 32.0;
 
 /// Doing the same again within this time confirms a discard.
 const CONFIRM_SECS: u64 = 4;
@@ -91,6 +103,12 @@ pub struct Changes {
     pub subject: TextField,
     pub desc: TextArea,
     pub amend: bool,
+    /// Who commits, and the template.
+    pub setup: ffwd_core::message::Setup,
+    /// The template was put into the fields for this commit.
+    pub template_shown: bool,
+    /// `Name <mail>` of who else made the next commit.
+    pub co_authors: Vec<String>,
     pub focus: CFocus,
     /// The AI commit message pane, shown in place of the diff.
     pub ai: Option<ai_view::AiPane>,
@@ -138,6 +156,9 @@ impl Default for Changes {
             subject: TextField::default(),
             desc: TextArea::default(),
             amend: false,
+            setup: Default::default(),
+            template_shown: false,
+            co_authors: Vec::new(),
             focus: CFocus::Unstaged,
             busy: None,
             hits: Vec::new(),
@@ -181,8 +202,16 @@ impl Ui {
         let left = Rect::new(area.x, area.y, lw, area.h);
         let ch = match self.split_get(Split::ChangesCommit) {
             Some(v) => self.px(v).max(self.px(120.0)).min((left.h - self.px(200.0)).max(self.px(120.0))),
-            None => self.px(172.0).min(left.h / 2),
+            None => {
+                // The subject and the buttons, whose checkboxes have a row of
+                // their own in a narrow column, and the description as it is.
+                let lines = self.r.changes.desc.lines().len().clamp(DESC_LINES[0], DESC_LINES[1]);
+                let rest = if lw < self.px(530.0) { 152.0 } else { 116.0 };
+                self.px(rest + lines as f32 * 18.0).min(left.h / 2)
+            }
         };
+        // The chips get a row of their own; the description keeps its size.
+        let ch = if self.has_message_chips() { ch + self.px(CHIPS_ROW) } else { ch };
         let commit = Rect::new(left.x, left.bottom() - ch, left.w, ch);
         let head = self.px(32.0);
         // The stopped-operation banner: two rows (state, then buttons)
@@ -245,6 +274,7 @@ impl Ui {
         }
         self.side_select("changes");
         self.reload_changes();
+        self.load_message_setup();
         self.damage.full = true;
     }
 
@@ -447,7 +477,10 @@ impl Ui {
                     c.subject = TextField::default();
                     c.desc = TextArea::default();
                     c.amend = false;
+                    c.co_authors.clear();
+                    c.template_shown = false;
                     c.focus = CFocus::Unstaged;
+                    self.fill_template();
                     self.set_notice(msg);
                     // History, refs and the sidebar changed.
                     self.reload_current();
@@ -661,8 +694,14 @@ impl Ui {
             self.changes_dirty();
             return self.set_notice("Write a commit subject first.".into());
         }
+        if self.only_template() && !c.amend {
+            self.r.changes.focus = CFocus::Subject;
+            self.changes_dirty();
+            return self.set_notice("The message is still the template: fill it in first.".into());
+        }
         let msg = ffwd_core::changes::message(c.subject.text(), &c.desc.text());
-        let opts = CommitOptions { amend: c.amend, no_verify: c.skip_hooks, ..Default::default() };
+        let msg = ffwd_core::message::with_co_authors(&msg, &c.co_authors);
+        let opts = CommitOptions { amend: c.amend, no_verify: c.skip_hooks, signoff: self.signs_off() };
         self.run_change_op(crate::work::ChangeOp::Commit(msg, opts), "Committing");
     }
 
@@ -684,17 +723,13 @@ impl Ui {
 
     /// Ctrl+R: the next recent message into the subject and description.
     fn recall_message(&mut self) {
-        let recent = self.state.get_list("commit.recent");
+        let recent = self.recent_messages();
         if recent.is_empty() {
             return self.set_notice("No recent commit messages yet.".into());
         }
-        let c = &mut self.r.changes;
-        let m = recent[c.recent_ix % recent.len()].replace('\u{1}', "\n").replace('\u{2}', "|");
-        c.recent_ix += 1;
-        let (subject, rest) = m.split_once('\n').unwrap_or((m.as_str(), ""));
-        c.subject = TextField::new(subject.trim());
-        c.desc = TextArea::new(rest.trim_start_matches('\n'));
-        c.focus = CFocus::Subject;
+        let ix = self.r.changes.recent_ix % recent.len();
+        self.r.changes.recent_ix += 1;
+        self.use_message(&recent[ix]);
         let n = recent.len();
         self.set_notice(format!(
             "Recent message {} of {n} (Ctrl+R for the next)",
@@ -882,6 +917,9 @@ impl Ui {
 
     fn set_amend(&mut self, on: bool) {
         self.r.changes.amend = on;
+        if on && self.only_template() {
+            self.set_message("");
+        }
         if on
             && self.r.changes.subject.text().is_empty()
             && let (Some(g), Some(s)) = (self.git_for_tab(), self.tab_sink())
@@ -1230,6 +1268,19 @@ impl Ui {
             Some(CHit::Subject) => self.r.changes.focus = CFocus::Subject,
             Some(CHit::Desc) => self.r.changes.focus = CFocus::Desc,
             Some(CHit::SkipHooks) => self.r.changes.skip_hooks = !self.r.changes.skip_hooks,
+            Some(CHit::MessageOptions) => {
+                let b =
+                    self.r.changes.hits.iter().find(|h| h.1 == CHit::MessageOptions).map_or(Rect::default(), |h| h.0);
+                let items = self.message_menu();
+                self.open_menu(b.x, b.bottom(), items);
+                return true;
+            }
+            Some(CHit::DropSignOff) => self.message_act(message::MessageAct::SignOff(false)),
+            Some(CHit::DropCoAuthor(i)) => {
+                if let Some(p) = self.r.changes.co_authors.get(i).cloned() {
+                    self.message_act(message::MessageAct::RemoveCoAuthor(p));
+                }
+            }
             Some(CHit::ListOptions) => {
                 let hide = self.hide_untracked();
                 let (b, _) = *self
@@ -1485,7 +1536,7 @@ impl Ui {
         // checkboxes get a line of their own above the buttons.
         let two_rows = {
             let cb = |ui_: &mut Ui, t: &str| ui_.te.measure(ui, ui_.pf(12.5), t) + ui_.pf(38.0);
-            let boxes = cb(self, "Amend") + cb(self, "Skip hooks") + cb(self, "Push");
+            let boxes = cb(self, "Amend") + cb(self, "Skip hooks") + cb(self, "Push") + self.pf(28.0);
             let ai = self.te.measure(semi, self.pf(12.0), "AI") + self.pf(26.0);
             let commit = self.te.measure(semi, self.pf(12.5), "Commit and push")
                 + self.te.measure(ui, self.pf(10.5), "Ctrl ↵")
@@ -1493,6 +1544,7 @@ impl Ui {
             boxes + ai + commit > (r.w - 2 * pad) as f32
         };
         let row2 = if two_rows { self.px(36.0) } else { 0 };
+        let chips = if self.has_message_chips() { self.px(CHIPS_ROW) } else { 0 };
         // Subject.
         let sf = Rect::new(r.x + pad, r.y + pad, r.w - 2 * pad, self.px(32.0));
         let on = focus == CFocus::Subject;
@@ -1550,7 +1602,7 @@ impl Ui {
             sf.x,
             sf.bottom() + self.px(8.0),
             sf.w,
-            r.bottom() - sf.bottom() - self.px(8.0) - self.px(50.0) - row2,
+            r.bottom() - sf.bottom() - self.px(8.0) - self.px(50.0) - row2 - chips,
         );
         let on = focus == CFocus::Desc;
         let border = if on {
@@ -1602,6 +1654,10 @@ impl Ui {
         }
         cv.set_clip(old);
         hits.push((df, CHit::Desc));
+        if chips > 0 {
+            let row = Rect::new(sf.x, df.bottom() + self.px(8.0), sf.w, self.px(24.0));
+            self.paint_message_chips(cv, row, hits);
+        }
         // Amend and Commit.
         let by = r.bottom() - self.px(42.0);
         let cby = by - row2;
@@ -1618,6 +1674,16 @@ impl Ui {
         let push = self.push_after_commit();
         let hb = self.checkbox(cv, hb.right() + self.px(4.0), cby, "Push", push, hot);
         hits.push((hb, CHit::PushAfter));
+        // The message's options.
+        let hb = Rect::new(hb.right() + self.px(2.0), cby + self.px(3.0), self.px(24.0), self.px(24.0));
+        if self.change_hot(hits.len()) {
+            cv.fill_round(hb, self.pf(5.0), CONTROL_HOVER());
+        }
+        let (cx, cy) = (hb.x as f32 + hb.w as f32 / 2.0, hb.y as f32 + hb.h as f32 / 2.0);
+        for k in [-1.0f32, 0.0, 1.0] {
+            cv.fill_circle(cx + k * self.pf(4.0), cy, self.pf(1.3), TEXT_3());
+        }
+        hits.push((hb, CHit::MessageOptions));
         // AI draft: a message from the staged changes.
         let hot = self.change_hot(hits.len());
         // The commit button's width first: "AI draft" shortens to "AI"

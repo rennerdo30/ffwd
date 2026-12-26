@@ -427,6 +427,13 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::NewWorktree(_) => Some(Glyph::Folder),
         M::Browse(p) if p.at.is_some() && p.tab == super::files_view::FTab::History => Some(Glyph::Clock),
         M::Browse(_) => Some(Glyph::Text),
+        M::Message(a) => Some(match a {
+            super::message::MessageAct::Recent => Glyph::Clock,
+            super::message::MessageAct::Template => Glyph::Text,
+            super::message::MessageAct::AddCoAuthor => Glyph::Plus,
+            super::message::MessageAct::RemoveCoAuthor(_) => Glyph::Close,
+            super::message::MessageAct::SignOff(_) => Glyph::Edit,
+        }),
         M::PickCommits(v) if v.is_empty() => Some(Glyph::Close),
         M::PickCommits(_) => Some(Glyph::Check),
         M::OpenSubmodule(_) => Some(Glyph::Submodule),

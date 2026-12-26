@@ -157,6 +157,11 @@ impl Settings {
         });
     }
 
+    /// Not kept in a file: tests, demos and snapshots.
+    pub fn in_memory(&self) -> bool {
+        self.file.is_none()
+    }
+
     pub fn get(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(|s| s.as_str())
     }

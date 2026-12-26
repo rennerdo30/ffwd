@@ -104,6 +104,8 @@ pub enum MenuAct {
     NewWorktree(ffwd_core::worktrees::Source),
     /// Show an annotated tag's message, tagger and signature.
     ShowTag(String),
+    /// The commit message's options.
+    Message(super::message::MessageAct),
     /// Show a file, or the whole tree, as it was at a commit.
     Browse(super::files_at::Place),
     /// Pick exactly these commits.
@@ -925,6 +927,7 @@ impl Ui {
             Some(MenuAct::ShowTag(name)) => self.show_tag(name),
             Some(MenuAct::NewWorktree(source)) => self.open_worktree_dialog(source),
             Some(MenuAct::Browse(p)) => self.browse(p),
+            Some(MenuAct::Message(a)) => self.message_act(a),
             Some(MenuAct::PickCommits(v)) => self.pick_commits(v),
             Some(MenuAct::Together(v, what)) => self.open_rebase_together(v, what),
             Some(MenuAct::PickFiles(v)) => self.pick_files(v),

@@ -160,14 +160,19 @@ impl Ui {
         let t = self.tabs.get(self.cur_tab)?;
         let key = repo_key(&t.path);
         let file = crate::settings::repo_settings_path(&t.path)?;
-        Some(self.repo_settings.entry(key).or_insert_with(|| crate::settings::Settings::for_file(file)))
+        // A window without a settings file must not write any either.
+        let own = !self.settings.in_memory();
+        Some(self.repo_settings.entry(key).or_insert_with(|| match own {
+            true => crate::settings::Settings::for_file(file),
+            false => crate::settings::Settings::default(),
+        }))
     }
 
     /// Reads the active repository's override file on a worker, once.
     pub(super) fn load_repo_settings(&mut self) {
         let Some(t) = self.tabs.get(self.cur_tab) else { return };
         let key = repo_key(&t.path);
-        if self.repo_settings_requested.contains(&key) {
+        if self.settings.in_memory() || self.repo_settings_requested.contains(&key) {
             return;
         }
         let Some(file) = crate::settings::repo_settings_path(&t.path) else { return };
