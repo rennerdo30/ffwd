@@ -4,6 +4,7 @@
 
 use ffwd_core::autostash::{Aside, InTheWay, Rest};
 use ffwd_core::diff::{self, Details, FileDiff};
+use ffwd_core::forecast::Forecast;
 use ffwd_core::refops::OpError;
 use ffwd_core::refs::{self, Refs, StatusSummary};
 use ffwd_core::undo::{self, Back, Point};
@@ -167,6 +168,11 @@ pub enum Msg {
     /// A branch, tag or history operation ended.
     /// (with the way back, when it moved the branch).
     RefOp(Result<String, ffwd_core::refops::OpError>, Option<Box<Point>>),
+    /// Whether the operation of open question `id` would conflict (FF-37);
+    /// `None`: it takes a moment.
+    Forecast(u64, Option<Forecast>),
+    /// The operation was not started, since it would stop with conflicts.
+    WillConflict(Box<RefOp>, Forecast),
     /// Git refused `op`, since uncommitted changes are in the way (FF-38).
     InTheWay(Box<RefOp>, InTheWay),
     /// The operation stopped halfway; the changes from before it wait in
@@ -332,6 +338,28 @@ impl RefOp {
         })
     }
 
+    /// Whether it can stop with conflicts that a trial finds beforehand.
+    pub fn can_conflict(&self) -> bool {
+        use ffwd_core::refops::MergeMode;
+        match self {
+            RefOp::Merge(_, mode) => *mode != MergeMode::FastForwardOnly,
+            RefOp::Rebase(_) | RefOp::CherryPick(..) | RefOp::Revert(..) => true,
+            _ => false,
+        }
+    }
+
+    /// Tries it without touching anything.
+    fn forecast(&self, git: &Git) -> Forecast {
+        use ffwd_core::forecast as f;
+        match self {
+            RefOp::Merge(w, _) => f::merge(git, w),
+            RefOp::Rebase(o) => f::rebase(git, o),
+            RefOp::CherryPick(c, side) => f::cherry_pick(git, &refs(c), *side),
+            RefOp::Revert(c, side) => f::revert(git, &refs(c), *side),
+            _ => Forecast::Unknown,
+        }
+    }
+
     /// What Undo calls this operation and how it goes back, for those that
     /// move the current branch.
     fn undoable(&self) -> Option<(String, Back)> {
@@ -474,9 +502,35 @@ impl RefOp {
     }
 }
 
-pub fn refop(git: Git, op: RefOp, sink: &Sink) {
+/// How long a check may take before the window says that it runs.
+const QUIET: Duration = Duration::from_millis(150);
+
+/// Finds out whether `op` would conflict, for the open question `id`.
+pub fn look_ahead(git: Git, op: RefOp, id: u64, sink: &Sink) {
+    spawn("forecast", sink, move |sink| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let trial = std::thread::spawn(move || {
+            let _ = tx.send(op.forecast(&git));
+        });
+        let found = rx.recv_timeout(QUIET).or_else(|_| {
+            sink(Msg::Forecast(id, None));
+            rx.recv()
+        });
+        let _ = trial.join();
+        sink(Msg::Forecast(id, Some(found.unwrap_or(Forecast::Unknown))));
+    });
+}
+
+/// `check`: stop and ask when it would conflict (the user was not told).
+pub fn refop(git: Git, op: RefOp, check: bool, sink: &Sink) {
     spawn("refop", sink, move |sink| {
         use ffwd_core::refops as r;
+        if check
+            && op.can_conflict()
+            && let f @ Forecast::Conflicts { .. } = op.forecast(&git)
+        {
+            return sink(Msg::WillConflict(Box::new(op), f));
+        }
         let t = std::time::Instant::now();
         // Long checkouts show git's progress in the status bar (FF-48).
         let verb = op.verb();

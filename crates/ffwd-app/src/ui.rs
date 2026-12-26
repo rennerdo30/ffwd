@@ -70,6 +70,8 @@ mod tag_dialog;
 #[path = "ui_worktreedialog.rs"]
 mod worktree_dialog;
 use menu::{Dialog, DialogKind, Menu, NameAct, PatchSrc};
+#[path = "ui_forecast.rs"]
+mod forecast;
 #[path = "ui_hover.rs"]
 mod hover;
 pub use hover::Cursor;
@@ -767,6 +769,10 @@ pub struct Ui {
     /// Branches (repository, branch, upstream) that are pushed to an upstream
     /// of another name: the user said so.
     push_there: HashSet<(PathBuf, String, String)>,
+    /// The last question about conflicts, and whether the picked commits are
+    /// being replayed (then the pick ends).
+    ahead_seq: u64,
+    replaying: bool,
     cursor: Cursor,
     pointer_at: Option<(i32, i32)>,
     pub damage: Damage,
@@ -979,6 +985,8 @@ impl Ui {
             click_mods: (false, false),
             pick_notice: false,
             push_there: HashSet::new(),
+            ahead_seq: 0,
+            replaying: false,
             people: Vec::new(),
             removing: None,
             cursor: Cursor::Default,
@@ -1868,6 +1876,8 @@ impl Ui {
             Msg::RefOp(r, back) => self.on_refop(r, back),
             Msg::ForcePlan { asked, result } => self.on_force_plan(asked, result),
             Msg::InTheWay(op, w) => self.ask_aside(*op, w),
+            Msg::Forecast(id, f) => self.on_forecast(id, f),
+            Msg::WillConflict(op, f) => self.on_will_conflict(*op, f),
             Msg::TagsSigned(on) => self.on_tags_signed(on),
             Msg::TagInfo(name, info) => self.on_tag_info(name, info),
             Msg::StashWaits(id) => self.r.changes.stash_waits = Some(id),
@@ -5584,6 +5594,9 @@ mod file_pick_tests;
 #[cfg(test)]
 #[path = "ui_files_tests.rs"]
 mod files_tests;
+#[cfg(test)]
+#[path = "ui_forecast_tests.rs"]
+mod forecast_tests;
 #[cfg(test)]
 #[path = "ui_message_tests.rs"]
 mod message_tests;

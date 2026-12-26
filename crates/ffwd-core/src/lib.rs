@@ -13,6 +13,7 @@ pub mod conflict;
 pub mod diff;
 pub mod files;
 pub mod force;
+pub mod forecast;
 pub mod git;
 pub mod graph;
 pub mod hosting;

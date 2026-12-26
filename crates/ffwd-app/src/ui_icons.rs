@@ -49,6 +49,8 @@ pub enum Glyph {
     Submodule,
     Close,
     Check,
+    /// A triangle with a mark.
+    Warning,
     /// The large view: corners pointing out (in, when `Collapse`).
     Expand,
     Collapse,
@@ -100,6 +102,7 @@ impl Glyph {
         ("Submodule", Glyph::Submodule),
         ("Close", Glyph::Close),
         ("Check", Glyph::Check),
+        ("Warning", Glyph::Warning),
         ("Expand", Glyph::Expand),
         ("Collapse", Glyph::Collapse),
         ("Text", Glyph::Text),
@@ -293,6 +296,11 @@ impl Ui {
                 line(cv, &[(-0.6, 0.6), (0.6, -0.6)]);
             }
             Glyph::Check => line(cv, &[(-0.75, 0.05), (-0.25, 0.55), (0.75, -0.55)]),
+            Glyph::Warning => {
+                line(cv, &[(0.0, -0.85), (0.95, 0.8), (-0.95, 0.8), (0.0, -0.85)]);
+                line(cv, &[(0.0, -0.25), (0.0, 0.2)]);
+                dot(cv, 0.0, 0.5, 0.13);
+            }
             Glyph::Expand => {
                 line(cv, &[(-0.9, -0.35), (-0.9, -0.9), (-0.35, -0.9)]);
                 line(cv, &[(0.35, -0.9), (0.9, -0.9), (0.9, -0.35)]);

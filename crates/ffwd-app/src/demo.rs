@@ -36,6 +36,7 @@ pub const SCREENS: &[&str] = &[
     "agents",
     "palette",
     "dialog",
+    "dialog-merge",
     "dialog-tag",
     "dialog-worktree",
     "activity",
@@ -583,6 +584,10 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         }
         "dialog" => {
             populate_dialog(ui);
+            Ok(false)
+        }
+        "dialog-merge" => {
+            ui.demo_merge_dialog();
             Ok(false)
         }
         "dialog-tag" => {

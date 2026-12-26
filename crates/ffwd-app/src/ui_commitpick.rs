@@ -13,7 +13,7 @@ use ffwd_core::rebase::Together;
 const LOOK_DOWN: usize = 20_000;
 
 /// `3 commits`, `1 commit`.
-fn commits(n: usize) -> String {
+pub(super) fn commits(n: usize) -> String {
     if n == 1 { "1 commit".into() } else { format!("{n} commits") }
 }
 

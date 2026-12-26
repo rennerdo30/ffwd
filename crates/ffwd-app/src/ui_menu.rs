@@ -4,6 +4,7 @@
 //! before it runs (merge modes, rebase, reset, delete). The operations run
 //! on workers (work.rs, ffwd-core refops.rs).
 
+use super::forecast::Ahead;
 use super::*;
 use crate::work::RefOp;
 use ffwd_core::refops::{MergeMode, OpError, ResetMode};
@@ -246,6 +247,7 @@ pub struct Dialog {
     pub error: Option<String>,
     pub busy: bool,
     pub hits: Vec<(Rect, DHit)>,
+    pub ahead: Ahead,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -836,7 +838,7 @@ impl Ui {
         v
     }
 
-    fn merge_ask(&self, target: &str, what: &str, head: &str) -> Ask {
+    pub(super) fn merge_ask(&self, target: &str, what: &str, head: &str) -> Ask {
         Ask {
             title: format!("Merge {what} into {head}"),
             text: format!(
@@ -1104,7 +1106,11 @@ impl Ui {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
-        self.dialog = Some(Dialog { kind, rows: 0, sel: 0, error: None, busy: false, hits: Vec::new() });
+        let ahead = match &kind {
+            DialogKind::Ask(a) => self.look_ahead(a),
+            _ => Ahead::No,
+        };
+        self.dialog = Some(Dialog { kind, rows: 0, sel: 0, error: None, busy: false, hits: Vec::new(), ahead });
         self.measure_dialog();
         self.damage.full = true;
     }
@@ -1154,7 +1160,9 @@ impl Ui {
             // Title, text, room for an error, buttons.
             _ => {
                 let rows = self.dialog.as_ref().map_or(0, |d| d.rows) as f32;
-                self.px(62.0 + rows * 18.0 + 78.0).min(self.h as i32 - self.px(20.0))
+                let quiet = self.dialog.as_ref().is_none_or(|d| matches!(d.ahead, Ahead::No));
+                let ahead = if quiet { 0.0 } else { super::forecast::AHEAD_H };
+                self.px(62.0 + rows * 18.0 + ahead + 78.0).min(self.h as i32 - self.px(20.0))
             }
         };
         Rect::new((self.w as i32 - w) / 2, (self.h as i32 - h) / 3, w, h)
@@ -1317,7 +1325,8 @@ impl Ui {
             Some(op) => {
                 d.busy = true;
                 d.error = None;
-                self.run_refop(op);
+                let told = matches!(d.ahead, Ahead::Known(_));
+                self.run_refop_as(op, told);
             }
             None => {
                 let r = self.dialog_rect();
@@ -1789,14 +1798,17 @@ impl Ui {
     }
 
     pub(super) fn run_refop(&mut self, op: RefOp) {
+        self.run_refop_as(op, false);
+    }
+
+    /// `told`: the user knows whether it will conflict.
+    fn run_refop_as(&mut self, op: RefOp, told: bool) {
         // A batch delete or drop uses up the pick (FF-36); a push keeps it.
         if matches!(op, RefOp::DeleteMany(..) | RefOp::DeleteRemoteMany(..) | RefOp::StashDropMany(_)) {
             self.r.side_multi.clear();
             self.damage.rects.push(self.lay.side);
         }
-        if matches!(op, RefOp::CherryPick(..) | RefOp::Revert(..)) {
-            self.clear_commit_picks();
-        }
+        self.replaying = matches!(op, RefOp::CherryPick(..) | RefOp::Revert(..));
         if let RefOp::Checkout(b) = &op
             && let Some(p) = self.worktree_of(b).filter(|w| !w.missing).map(|w| w.path.to_string())
         {
@@ -1823,7 +1835,7 @@ impl Ui {
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(t.id);
         self.set_notice(format!("{}…", op.verb()));
-        crate::work::refop(g, op, &sink);
+        crate::work::refop(g, op, !told, &sink);
     }
 
     /// Git refused `op`, since it would overwrite uncommitted changes: say
@@ -1919,6 +1931,9 @@ impl Ui {
             && i != self.cur_tab
         {
             self.close_tab(i);
+        }
+        if std::mem::take(&mut self.replaying) && matches!(r, Ok(_) | Err(OpError::Conflicts { .. })) {
+            self.clear_commit_picks();
         }
         match r {
             Ok(m) => {
@@ -2344,6 +2359,9 @@ impl Ui {
                 self.te.draw(cv, ui, self.pf(12.5), x0, y, label, TEXT_2(), inner);
                 hits.push((t, DHit::Toggle));
             }
+        }
+        if let DialogKind::Ask(_) = &d.kind {
+            self.paint_ahead(cv, &d.ahead, x0, y + self.pf(12.0), inner);
         }
         if let Some(e) = &d.error {
             self.te.draw(cv, ui, self.pf(12.0), x0, (r.bottom() - self.px(58.0)) as f32, e, DEL(), inner);
