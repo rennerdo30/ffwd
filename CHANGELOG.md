@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Change a commit in the middle of a branch:** choose **Stop there to change it** in the interactive rebase. Local Changes opens with the commit's message; Continue puts your changes into it. **Take apart** splits a commit into several.
+- **Branches in between move along** with an interactive rebase, when you switch that on. One undo takes all of them back.
+- **The rebase plan** offers what can happen to a commit as a menu.
+- **At a conflict in a rebase** the banner names the commit that has it, and which of how many it is.
+- **Fix, continuing a rebase also pushed** when **Push** was ticked in the commit box.
+- **Fix, several conflicts in a narrow Local Changes column:** with some fonts **Continue** stuck out of it. **All ours** and **All theirs** have a row of their own there.
+
 ## 0.2.0-beta.15
 
 Fixes for bugs that could cost work, and much of what was missing for daily use: several files and commits at once, stashing what is in the way, worktrees, conflicts said beforehand, and a bisect. **Please update from any earlier beta.**

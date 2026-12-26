@@ -77,9 +77,11 @@ pub enum Msg {
         seq: u64,
         result: Result<Box<FileDiff>, String>,
     },
-    /// A stage, unstage or commit finished.
+    /// A stage, unstage or commit finished. `push`: that is where pushing
+    /// after the commit comes in.
     ChangesOp {
         commit: bool,
+        push: bool,
         result: Result<String, String>,
     },
     /// Search results (`seq` drops stale searches).
@@ -88,8 +90,9 @@ pub enum Msg {
         ids: Vec<ffwd_core::search::Match>,
         done: bool,
     },
-    /// A merge, rebase, cherry-pick or revert is stopped (or none is).
-    InProgress(Option<&'static str>),
+    /// A merge, rebase, cherry-pick or revert is stopped (or none is), and
+    /// where a rebase stands.
+    InProgress(Option<&'static str>, Option<Box<ffwd_core::rebase::Stop>>),
     /// A conflicted file's conflicts (Local Changes).
     ConflictFile {
         seq: u64,
@@ -114,8 +117,7 @@ pub enum Msg {
     /// An operation for the activity log (FF-48).
     Activity(Box<crate::ui::ActivityEntry>),
     /// The commits an interactive rebase would rewrite (FF-37).
-    #[allow(clippy::type_complexity)]
-    RebasePlan(Result<(Option<String>, Vec<ffwd_core::rebase::Step>), String>),
+    RebasePlan(Result<ffwd_core::rebase::Planned, String>),
     /// AI commit message: the request is ready to show (FF-50).
     AiPrepared {
         seq: u64,
@@ -297,8 +299,14 @@ pub enum RefOp {
     ApplyPatch(String, bool),
     /// Check out a GitHub pull request (remote, number) as `pr/<n>`.
     PrCheckout(String, u32),
-    /// Interactive rebase onto a base (`None`: the root), steps oldest first.
-    RebaseInteractive(Option<String>, Vec<ffwd_core::rebase::Step>),
+    /// Interactive rebase onto a base (`None`: the root), steps oldest first,
+    /// and the branches in between that move along.
+    RebaseInteractive(Option<String>, Vec<ffwd_core::rebase::Step>, Vec<ffwd_core::rebase::Along>),
+    /// Go on after a commit was edited: with the unstaged changes, with this
+    /// message for it.
+    RebaseGoOn(bool, Option<String>),
+    /// Take the commit apart that is being edited.
+    RebaseSplit,
     /// Init and update one submodule path, or all.
     SubUpdate(Option<String>),
     /// URL (maybe relative), folder.
@@ -387,7 +395,7 @@ impl RefOp {
             RefOp::Merge(_, MergeMode::Squash) => return None,
             RefOp::Merge(w, _) => (format!("the merge of {w}"), Back::Files),
             RefOp::Rebase(o) => (format!("the rebase onto {o}"), Back::Files),
-            RefOp::RebaseInteractive(..) => ("the interactive rebase".into(), Back::Files),
+            RefOp::RebaseInteractive(..) | RefOp::RebaseGoOn(..) => ("the interactive rebase".into(), Back::Files),
             RefOp::CherryPick(..) => ("the cherry-pick".into(), Back::Files),
             RefOp::Revert(..) => ("the revert".into(), Back::Files),
             RefOp::Reset(_, ResetMode::Soft) => ("the reset".into(), Back::Branch),
@@ -458,7 +466,9 @@ impl RefOp {
             RefOp::ApplyPatch(_, false) => "Apply a patch".into(),
             RefOp::ApplyPatch(_, true) => "Apply a patch (3-way)".into(),
             RefOp::PrCheckout(_, n) => format!("Check out pull request #{n}"),
-            RefOp::RebaseInteractive(_, steps) => format!("Interactive rebase of {} commits", steps.len()),
+            RefOp::RebaseInteractive(_, steps, _) => format!("Interactive rebase of {} commits", steps.len()),
+            RefOp::RebaseGoOn(..) => "Continue the rebase".into(),
+            RefOp::RebaseSplit => "Take a commit apart".into(),
             RefOp::SubUpdate(Some(p)) => format!("Update submodule {p}"),
             RefOp::SubUpdate(None) => "Update all submodules".into(),
             RefOp::SubAdd(_, p) => format!("Add submodule {p}"),
@@ -517,7 +527,8 @@ impl RefOp {
             RefOp::DeleteRemoteTag(..) | RefOp::DeleteRemoteBranch(..) => "Deleting on the remote",
             RefOp::ApplyPatch(..) => "Applying the patch",
             RefOp::PrCheckout(..) => "Checking out the pull request",
-            RefOp::RebaseInteractive(..) => "Rebasing",
+            RefOp::RebaseInteractive(..) | RefOp::RebaseGoOn(..) => "Rebasing",
+            RefOp::RebaseSplit => "Taking the commit apart",
             RefOp::SubUpdate(_) => "Updating submodules",
             RefOp::SubAdd(..) => "Adding the submodule",
             RefOp::SubMove(..) => "Moving the submodule",
@@ -527,6 +538,13 @@ impl RefOp {
             RefOp::UndoHistory(_) => "Undoing",
         }
     }
+}
+
+/// Says whether an operation is stopped, and where.
+pub fn tell_progress(git: &Git, sink: &Sink) {
+    let kind = ffwd_core::refops::in_progress(git);
+    let stop = if kind == Some("rebase") { ffwd_core::rebase::stop(git) } else { None };
+    sink(Msg::InProgress(kind, stop.map(Box::new)));
 }
 
 /// How long a check may take before the window says that it runs.
@@ -551,7 +569,6 @@ pub fn look_ahead(git: Git, op: RefOp, id: u64, sink: &Sink) {
 /// `check`: stop and ask when it would conflict (the user was not told).
 pub fn refop(git: Git, op: RefOp, check: bool, sink: &Sink) {
     spawn("refop", sink, move |sink| {
-        use ffwd_core::refops as r;
         if check
             && op.can_conflict()
             && let f @ Forecast::Conflicts { .. } = op.forecast(&git)
@@ -566,7 +583,13 @@ pub fn refop(git: Git, op: RefOp, check: bool, sink: &Sink) {
         // Where the branch is now, for the way back (outside the recording:
         // the activity log shows the operation's own commands).
         let undoable = op.undoable();
-        let start = undoable.as_ref().and_then(|_| undo::position(&git));
+        // A rebase that stopped began before this step.
+        let (start, others) = match (&op, &undoable) {
+            (_, None) => (None, Vec::new()),
+            (RefOp::RebaseGoOn(..), _) => (ffwd_core::rebase::origin(&git), ffwd_core::rebase::moving(&git)),
+            (RefOp::Rebase(_) | RefOp::RebaseInteractive(..), _) => (undo::position(&git), undo::branches(&git)),
+            _ => (undo::position(&git), Vec::new()),
+        };
         let (res, ran) = ffwd_core::git::with_progress(hook, || {
             ffwd_core::git::recording(|| match &op {
                 RefOp::Aside(inner, aside) => run_aside(&git, inner, *aside, sink),
@@ -582,7 +605,7 @@ pub fn refop(git: Git, op: RefOp, check: bool, sink: &Sink) {
         let back = match (&res, &op, undoable) {
             (Err(_), ..) => None,
             (_, RefOp::UndoHistory(p), _) => Some(undo::reversed(p)),
-            (_, _, Some((what, how))) => undo::point(&git, start, &what, how),
+            (_, _, Some((what, how))) => undo::point(&git, start, &what, how).map(|p| p.with_others(&git, &others)),
             _ => None,
         };
         // Changes in the way are a question, not a failure.
@@ -602,7 +625,7 @@ pub fn refop(git: Git, op: RefOp, check: bool, sink: &Sink) {
         if let Some(p) = ready {
             sink(Msg::WorktreeReady(Git::discover(&p).map_or(p, |g| g.root)));
         }
-        sink(Msg::InProgress(r::in_progress(&git)));
+        tell_progress(&git, sink);
     });
 }
 
@@ -683,7 +706,9 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(git, rm, b),
         RefOp::ApplyPatch(p, three) => ffwd_core::patches::apply(git, p, *three),
         RefOp::PrCheckout(remote, n) => ffwd_core::hosting::checkout(git, remote, *n),
-        RefOp::RebaseInteractive(base, steps) => ffwd_core::rebase::run_plan(git, base.as_deref(), steps),
+        RefOp::RebaseInteractive(base, steps, along) => ffwd_core::rebase::run_plan(git, base.as_deref(), steps, along),
+        RefOp::RebaseGoOn(stage, message) => ffwd_core::rebase::go_on(git, *stage, message.as_deref()),
+        RefOp::RebaseSplit => ffwd_core::rebase::split(git),
         RefOp::SubUpdate(p) => ffwd_core::submodules::update(git, p.as_deref()),
         RefOp::SubAdd(u, p) => ffwd_core::submodules::add(git, u, p),
         RefOp::SubMove(p, n) => ffwd_core::submodules::move_to(git, p, n),
@@ -737,7 +762,7 @@ pub fn ignored_load(git: Git, sink: &Sink) {
 pub fn changes_load(git: Git, sink: &Sink) {
     spawn("changes", sink, move |sink| {
         sink(Msg::Changes(ffwd_core::changes::load(&git).map_err(|e| e.to_string())));
-        sink(Msg::InProgress(ffwd_core::refops::in_progress(&git)));
+        tell_progress(&git, sink);
         // The sidebar's counts follow.
         if let Ok(s) = refs::status(&git) {
             sink(Msg::Status(s));
@@ -825,9 +850,15 @@ pub fn changes_op(git: Git, op: ChangeOp, sink: &Sink) {
         };
         let ms = t.elapsed().as_millis() as u32;
         sink(Msg::Activity(Box::new(crate::ui::ActivityEntry::new(&git, op.title(), ok, summary, ms, ran))));
-        sink(Msg::ChangesOp { commit, result });
+        // Not in the middle of a rebase, and not because one goes on.
+        let push = match &op {
+            ChangeOp::Commit(..) => ffwd_core::refops::in_progress(&git).is_none(),
+            ChangeOp::Continue(kind) => *kind == "merge",
+            _ => false,
+        };
+        sink(Msg::ChangesOp { commit, push, result });
         sink(Msg::Changes(c::load(&git).map_err(|e| e.to_string())));
-        sink(Msg::InProgress(ffwd_core::refops::in_progress(&git)));
+        tell_progress(&git, sink);
         if let Ok(s) = refs::status(&git) {
             sink(Msg::Status(s));
         }
@@ -967,7 +998,7 @@ pub fn start_scoped(path: PathBuf, head_only: bool, stashes: bool, sink: &Sink) 
         if let Ok(s) = refs::status(&g) {
             sink(Msg::Status(s));
         }
-        sink(Msg::InProgress(ffwd_core::refops::in_progress(&g)));
+        tell_progress(&g, sink);
     });
     // Commits to push and to pull, for the marks in the list (FF-33).
     let g = git.clone();

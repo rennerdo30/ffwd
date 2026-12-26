@@ -86,8 +86,8 @@ fn messages() -> Vec<(&'static str, Apply)> {
             u.on_tab_msg(1, Msg::Refs(Ok(refs)))
         }),
         ("the bisect ends", |u| u.on_tab_msg(1, Msg::Refs(Ok(Refs { head: Some(oid(1)), ..Refs::default() })))),
-        ("a merge stopped", |u| u.on_tab_msg(1, Msg::InProgress(Some("merge")))),
-        ("the merge is over", |u| u.on_tab_msg(1, Msg::InProgress(None))),
+        ("a merge stopped", |u| u.on_tab_msg(1, Msg::InProgress(Some("merge"), None))),
+        ("the merge is over", |u| u.on_tab_msg(1, Msg::InProgress(None, None))),
         ("changes in the way", |u| {
             let way = ffwd_core::autostash::InTheWay { files: vec!["a.txt".into()], untracked: vec!["b.txt".into()] };
             u.on_tab_msg(1, Msg::InTheWay(Box::new(crate::work::RefOp::Checkout("topic".into())), way));
@@ -95,9 +95,9 @@ fn messages() -> Vec<(&'static str, Apply)> {
         ("closing the question", |u| u.key(Key::Esc)),
         ("a stopped merge with changes waiting", |u| {
             u.on_tab_msg(1, Msg::StashWaits("0".into()));
-            u.on_tab_msg(1, Msg::InProgress(Some("merge")));
+            u.on_tab_msg(1, Msg::InProgress(Some("merge"), None));
         }),
-        ("the end of it", |u| u.on_tab_msg(1, Msg::InProgress(None))),
+        ("the end of it", |u| u.on_tab_msg(1, Msg::InProgress(None, None))),
         ("commits to push and pull", |u| u.on_tab_msg(1, Msg::SyncMarks(vec![oid(1)], vec![oid(2)]))),
         ("no CI runs", |u| u.on_tab_msg(1, Msg::CiRuns(vec![(oid(1).to_string(), Ci::Failed, String::new())]))),
         ("other pull requests", |u| {
@@ -410,6 +410,36 @@ fn picking_commits_repaints_what_it_changes() {
     step(&mut ui, "the menu".into());
     ui.key(Key::Esc);
     step(&mut ui, "closing the menu".into());
+    assert_none(bad);
+}
+
+/// The menu of a commit in the rebase plan selects that commit, too.
+#[test]
+fn the_menu_of_the_rebase_plan_repaints() {
+    use super::rebase_view::{RHit, RebaseState};
+    let Some(mut ui) = demo_ui("list") else { return };
+    assert_eq!(demo::apply_screen(&mut ui, "rebase"), Ok(false));
+    let mut px = vec![0u32; W * H];
+    ui.paint(&mut Canvas::new(&mut px, W, H), true);
+    let mut bad = Vec::new();
+    for (row, right) in [(2, false), (0, true), (3, false), (1, true)] {
+        let Some(RebaseState::Ready(p)) = &ui.r.rebase else { panic!("no plan") };
+        let r = p.hits.iter().find(|h| h.1 == RHit::Action(row)).unwrap().0;
+        let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+        if right {
+            ui.right_click(x, y)
+        } else {
+            ui.click(x, y)
+        }
+        assert!(ui.menu.is_some(), "row {row}");
+        if let Some(s) = stale(&mut ui, &mut px) {
+            bad.push(format!("the menu of row {row} (right: {right}) leaves {s}"));
+        }
+        ui.key(Key::Esc);
+        if let Some(s) = stale(&mut ui, &mut px) {
+            bad.push(format!("closing the menu of row {row} leaves {s}"));
+        }
+    }
     assert_none(bad);
 }
 

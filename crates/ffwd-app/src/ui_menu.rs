@@ -114,6 +114,8 @@ pub enum MenuAct {
     Browse(super::files_at::Place),
     /// Pick exactly these commits.
     PickCommits(Vec<ffwd_core::Oid>),
+    /// What happens to the commit in this row of the rebase plan.
+    PlanStep(usize, super::rebase_view::Chosen),
     /// Open the rebase plan with these commits squashed or dropped.
     Together(Vec<ffwd_core::Oid>, ffwd_core::rebase::Together),
     /// Pick exactly these files of the list, or all of them.
@@ -976,6 +978,7 @@ impl Ui {
             Some(MenuAct::Message(a)) => self.message_act(a),
             Some(MenuAct::PickCommits(v)) => self.pick_commits(v),
             Some(MenuAct::Together(v, what)) => self.open_rebase_together(v, what),
+            Some(MenuAct::PlanStep(row, c)) => self.choose_step(row, c),
             Some(MenuAct::PickFiles(v)) => self.pick_files(v),
             Some(MenuAct::PickAllFiles) => self.pick_all_changes(),
             Some(MenuAct::ToggleHunk(h)) => self.toggle_hunk(h),
@@ -2056,9 +2059,11 @@ impl Ui {
             || self.settings_view.is_some()
             || self.palette.is_some()
             || (self.agent_view.is_some() && self.agents_rect().contains(x, y))
-            || (self.r.rebase.is_some() && self.rebase_area().contains(x, y))
         {
             return;
+        }
+        if self.r.rebase.is_some() && self.rebase_area().contains(x, y) {
+            return self.rebase_right_click(x, y);
         }
         self.close_menu();
         if self.r.reflog_view && self.reflog_right_click(x, y) {

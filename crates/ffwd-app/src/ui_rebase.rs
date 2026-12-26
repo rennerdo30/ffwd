@@ -1,11 +1,13 @@
 //! Interactive rebase (FF-37): the plan for the commits from the chosen
 //! one up to HEAD, newest first like the history. Each commit is picked,
-//! reworded, squashed, fixed up or dropped, and moved with Shift+K/J or
-//! its arrows; Ctrl+Enter runs it (ffwd-core rebase.rs). The plan is read
+//! reworded, stopped at, squashed, fixed up or dropped, and moved with
+//! Shift+K/J or its arrows; Ctrl+Enter runs it (ffwd-core rebase.rs). The plan is read
 //! on a worker; nothing changes until the user starts it.
 
+use super::menu::{Ask, DialogKind, MenuAct, MenuItem, danger, item};
 use super::*;
-use ffwd_core::rebase::{Action, Step, Together};
+use crate::work::RefOp;
+use ffwd_core::rebase::{Action, Along, Planned, Step, Stop, Together};
 
 pub struct Plan {
     /// The commit the plan rebases onto (`None`: from the root).
@@ -17,6 +19,9 @@ pub struct Plan {
     top: usize,
     /// Editing the selected commit's message.
     pub editing: Option<TextField>,
+    /// The other branches at these commits, and whether they move along.
+    pub along: Vec<Along>,
+    pub take_along: bool,
     pub(super) hits: Vec<(Rect, RHit)>,
 }
 
@@ -26,8 +31,29 @@ pub enum RHit {
     Action(usize),
     Up(usize),
     Down(usize),
+    Along,
     Start,
     Cancel,
+}
+
+/// What can happen to a commit, as the menu offers it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Chosen {
+    Pick,
+    Reword,
+    Edit,
+    Squash,
+    Fixup,
+    Drop,
+}
+
+/// "one", "one and two", "one, two and three".
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// Loading (and what to prepare in the plan), or the plan.
@@ -46,6 +72,17 @@ impl Plan {
         self.steps[i].action = a;
     }
 
+    /// Starts typing the selected commit's new subject.
+    fn reword(&mut self) {
+        let s = &self.steps[self.idx(self.sel)];
+        let mut f = TextField::new(match &s.action {
+            Action::Reword(m) => m,
+            _ => &s.subject,
+        });
+        f.end();
+        self.editing = Some(f);
+    }
+
     /// Moves the selected commit one row up (newer) or down (older).
     fn shift(&mut self, newer: bool) {
         let i = self.idx(self.sel);
@@ -54,16 +91,6 @@ impl Plan {
             self.steps.swap(i, j);
             self.sel = self.steps.len() - 1 - j;
         }
-    }
-}
-
-fn cycle(a: &Action, subject: &str) -> Action {
-    match a {
-        Action::Pick => Action::Reword(subject.to_string()),
-        Action::Reword(_) => Action::Squash,
-        Action::Squash => Action::Fixup,
-        Action::Fixup => Action::Drop,
-        Action::Drop => Action::Pick,
     }
 }
 
@@ -113,7 +140,7 @@ impl Ui {
     pub fn snapshot_rebase_demo(&mut self) {
         if let Some(p) = self.plan_mut() {
             let n = p.steps.len();
-            let acts = [Action::Reword(String::new()), Action::Squash, Action::Fixup, Action::Drop];
+            let acts = [Action::Reword(String::new()), Action::Squash, Action::Edit, Action::Drop];
             for (row, a) in acts.into_iter().enumerate().take(n.saturating_sub(1)) {
                 let i = n - 1 - row;
                 p.steps[i].action = match a {
@@ -125,29 +152,35 @@ impl Ui {
         self.damage.full = true;
     }
 
-    pub(super) fn on_rebase_plan(&mut self, r: Result<(Option<String>, Vec<Step>), String>) {
+    pub(super) fn on_rebase_plan(&mut self, r: Result<Planned, String>) {
         let then = match &mut self.r.rebase {
             None => return,
             Some(RebaseState::Loading(then)) => then.take(),
             Some(RebaseState::Ready(_)) => None,
         };
-        let r = r.and_then(|(base, steps)| match then {
-            Some((shas, what)) => ffwd_core::rebase::prepare(steps, &shas, what).map(|s| (base, s)),
-            None => Ok((base, steps)),
+        let r = r.and_then(|p| match then {
+            Some((shas, what)) => {
+                let steps = ffwd_core::rebase::prepare(p.steps.clone(), &shas, what)?;
+                Ok(Planned { steps, ..p })
+            }
+            None => Ok(p),
         });
         match r {
-            Ok((base, steps)) if !steps.is_empty() => {
+            Ok(Planned { base, steps, update_refs }) if !steps.is_empty() => {
                 // The cursor starts at what was prepared: the commit the
                 // others fold into, or the newest dropped one.
                 let folds = steps.iter().position(|s| s.action == Action::Squash).map(|i| i.saturating_sub(1));
                 let at = folds.or(steps.iter().rposition(|s| s.action == Action::Drop));
                 let sel = at.map_or(0, |i| steps.len() - 1 - i);
+                let along = self.branches_at(&steps);
                 self.r.rebase = Some(RebaseState::Ready(Box::new(Plan {
                     base,
                     steps,
                     sel,
                     top: 0,
                     editing: None,
+                    along,
+                    take_along: update_refs,
                     hits: Vec::new(),
                 })));
                 self.show_plan_row();
@@ -176,14 +209,197 @@ impl Ui {
         }
     }
 
+    /// The other local branches at the commits of a plan. One that another
+    /// worktree has checked out stays: Git does not move it.
+    fn branches_at(&self, steps: &[Step]) -> Vec<Along> {
+        let refs = self.r.refs.refs.iter().filter(|r| r.kind == RefKind::Local && !r.is_head);
+        refs.filter(|r| self.worktree_of(&r.name).is_none())
+            .map(|r| Along { branch: r.name.to_string(), sha: r.target.to_string() })
+            .filter(|a| steps.iter().any(|s| s.sha == a.sha))
+            .collect()
+    }
+
+    fn step_menu(row: usize) -> Vec<MenuItem> {
+        let act = |c| MenuAct::PlanStep(row, c);
+        vec![
+            item("Keep it as it is (p)", act(Chosen::Pick)),
+            item("Change its message… (r)", act(Chosen::Reword)),
+            item("Stop there to change it (e)", act(Chosen::Edit)),
+            super::menu::sep(),
+            item("Squash into the commit below, both messages (s)", act(Chosen::Squash)),
+            item("Fix up the commit below, its message only (f)", act(Chosen::Fixup)),
+            super::menu::sep(),
+            danger("Drop it (d)", act(Chosen::Drop)),
+        ]
+    }
+
+    pub(super) fn choose_step(&mut self, row: usize, c: Chosen) {
+        let Some(p) = self.plan_mut().filter(|p| row < p.steps.len()) else { return };
+        p.sel = row;
+        match c {
+            Chosen::Pick => p.set(Action::Pick),
+            Chosen::Reword => p.reword(),
+            Chosen::Edit => p.set(Action::Edit),
+            Chosen::Squash => p.set(Action::Squash),
+            Chosen::Fixup => p.set(Action::Fixup),
+            Chosen::Drop => p.set(Action::Drop),
+        }
+        let r = self.rebase_area();
+        self.damage.rects.push(r);
+    }
+
+    pub(super) fn rebase_right_click(&mut self, x: i32, y: i32) {
+        let hit = match (&self.r.rebase, self.rebase_hit_at(x, y)) {
+            (Some(RebaseState::Ready(p)), Some(i)) => p.hits.get(i).map(|h| h.1),
+            _ => None,
+        };
+        if let Some(RHit::Row(row) | RHit::Action(row) | RHit::Up(row) | RHit::Down(row)) = hit {
+            self.open_step_menu(row, x, y);
+        }
+    }
+
+    /// Selects the commit and offers what can happen to it.
+    fn open_step_menu(&mut self, row: usize, x: i32, y: i32) {
+        let Some(p) = self.plan_mut() else { return };
+        p.sel = row;
+        p.editing = None;
+        let r = self.rebase_area();
+        self.damage.rects.push(r);
+        self.open_menu(x, y, Self::step_menu(row));
+    }
+
+    // ------------------------------------------------- a commit being edited
+
+    /// The rebase stopped to let the user change a commit.
+    pub(super) fn editing_commit(&self) -> bool {
+        self.r.changes.stop.as_ref().is_some_and(|s| s.edit)
+    }
+
+    /// Where a rebase stands, after every operation. At a commit to change,
+    /// Local Changes opens with its message; what was being written there
+    /// comes back at the end.
+    pub(super) fn on_rebase_stop(&mut self, stop: Option<Stop>) {
+        let edited = |s: &Option<Stop>| s.as_ref().filter(|s| s.edit).map(|s| s.sha.clone());
+        let (was, now) = (edited(&self.r.changes.stop), edited(&stop));
+        if self.r.changes.stop == stop {
+            return;
+        }
+        let fresh = stop.as_ref().is_some_and(|s| !s.apart);
+        self.r.changes.stop = stop;
+        if self.r.changes_view {
+            self.damage.full = true;
+        }
+        if was == now {
+            // The same commit, taken apart: what is committed next is new.
+            self.r.changes.amend &= fresh;
+            return;
+        }
+        if was.is_none() {
+            self.r.changes.draft = Some(self.changes_message()).filter(|t| !t.is_empty());
+        }
+        self.set_message("");
+        match now {
+            Some(_) => {
+                self.set_amend(true);
+                self.enter_changes();
+            }
+            None => {
+                self.set_amend(false);
+                if let Some(d) = self.r.changes.draft.take() {
+                    self.set_message(&d);
+                }
+            }
+        }
+    }
+
+    /// Continue, after a commit was changed.
+    pub(super) fn go_on(&mut self) {
+        let c = &self.r.changes;
+        let message = (c.amend && !c.subject.text().trim().is_empty()).then(|| {
+            let m = ffwd_core::changes::message(c.subject.text(), &c.desc.text());
+            ffwd_core::message::with_co_authors(&m, &c.co_authors)
+        });
+        let loose =
+            c.status.as_ref().map_or(0, |s| s.entries.iter().filter(|e| e.in_unstaged() && !e.untracked()).count());
+        let apart = c.stop.as_ref().is_some_and(|s| s.apart);
+        // New files of the commit that lie around now: Git would go on
+        // without them and say nothing.
+        let around =
+            |p: &&String| c.status.as_ref().is_some_and(|s| s.entries.iter().any(|e| e.untracked() && *e.path == ***p));
+        let missing: Vec<&str> = c.stop.iter().flat_map(|s| &s.missing).filter(around).map(|p| p.as_str()).collect();
+        let short = c.stop.as_ref().map_or("", |s| s.short.as_str());
+        let out = match missing[..] {
+            [] => String::new(),
+            [one] => format!("{one} was in {short} and is in no commit now. It stays in the folder, as a new file."),
+            [a, b] => {
+                format!("{a} and {b} were in {short} and are in no commit now. They stay in the folder, as new files.")
+            }
+            _ => format!(
+                "{} files, {} among them, were in {short} and are in no commit now. They stay in the folder, as new files.",
+                missing.len(),
+                missing[0]
+            ),
+        };
+        if apart || (loose == 0 && missing.is_empty()) {
+            return self.run_refop(RefOp::RebaseGoOn(false, message));
+        }
+        let ask = if loose == 0 {
+            Ask {
+                title: if missing.len() == 1 { "Leave a file out?" } else { "Leave files out?" }.into(),
+                text: out,
+                choices: vec![("Continue without".into(), RefOp::RebaseGoOn(false, message), false)],
+            }
+        } else {
+            let files = if loose == 1 { "1 file has".to_string() } else { format!("{loose} files have") };
+            let text = format!(
+                "{files} changes that are not staged. They go into this commit, or you stage what belongs to it and discard the rest first."
+            );
+            Ask {
+                title: "Take the unstaged changes along?".into(),
+                text: if out.is_empty() { text } else { format!("{text} {out}") },
+                choices: vec![("Stage them and continue".into(), RefOp::RebaseGoOn(true, message), false)],
+            }
+        };
+        self.open_dialog(DialogKind::Ask(ask));
+    }
+
+    /// Demo: another branch at the third commit, which moves along.
+    pub(super) fn demo_along(&mut self, branch: &str) {
+        if let Some(p) = self.plan_mut()
+            && let Some(s) = p.steps.get(1)
+        {
+            p.along = vec![Along { branch: branch.into(), sha: s.sha.clone() }];
+            p.take_along = true;
+        }
+    }
+
+    /// Demo: a rebase that stopped at commit `sha`.
+    pub fn demo_edit_stop(&mut self, sha: String) {
+        self.r.changes.in_progress = Some("rebase");
+        self.r.changes.amend = true;
+        self.r.changes.stop = Some(Stop {
+            short: sha[..7].into(),
+            sha,
+            subject: "perf(render): skip off-clip glyph rasterisation".into(),
+            nr: 2,
+            of: 5,
+            edit: true,
+            apart: false,
+            missing: Vec::new(),
+        });
+        self.set_message("perf(render): skip off-clip glyph rasterisation");
+        self.damage.full = true;
+    }
+
     fn start_rebase(&mut self) {
         let Some(p) = self.plan_mut() else { return };
         if let Some(why) = ffwd_core::rebase::check(&p.steps) {
             return self.set_notice(why);
         }
+        let along = if p.take_along { p.along.clone() } else { Vec::new() };
         let (base, steps) = (p.base.clone(), p.steps.clone());
         self.close_rebase();
-        self.run_refop(crate::work::RefOp::RebaseInteractive(base, steps));
+        self.run_refop(RefOp::RebaseInteractive(base, steps, along));
     }
 
     pub(super) fn rebase_key(&mut self, k: Key) {
@@ -240,16 +456,9 @@ impl Ui {
             Key::Char('s') => p.set(Action::Squash),
             Key::Char('f') => p.set(Action::Fixup),
             Key::Char('d') | Key::Delete => p.set(Action::Drop),
-            Key::Char('r') | Key::Enter => {
-                let i = p.idx(p.sel);
-                let cur = match &p.steps[i].action {
-                    Action::Reword(m) => m.clone(),
-                    _ => p.steps[i].subject.clone(),
-                };
-                let mut f = TextField::new(&cur);
-                f.end();
-                p.editing = Some(f);
-            }
+            Key::Char('e') => p.set(Action::Edit),
+            Key::Char('u') if !p.along.is_empty() => p.take_along = !p.take_along,
+            Key::Char('r') | Key::Enter => p.reword(),
             _ => {}
         }
         self.show_plan_row();
@@ -278,11 +487,8 @@ impl Ui {
         p.editing = None;
         match hit {
             Some(RHit::Row(i)) => p.sel = i,
-            Some(RHit::Action(i)) => {
-                p.sel = i;
-                let k = p.idx(i);
-                p.steps[k].action = cycle(&p.steps[k].action, &p.steps[k].subject);
-            }
+            Some(RHit::Action(i)) => return self.open_step_menu(i, x, y),
+            Some(RHit::Along) => p.take_along = !p.take_along,
             Some(RHit::Up(i)) => {
                 p.sel = i;
                 p.shift(true);
@@ -354,7 +560,8 @@ impl Ui {
             TEXT(),
             area.w as f32 - self.pf(48.0),
         );
-        let hint = "p pick · r reword · s squash · f fixup · d drop · Shift+K/J move · Ctrl+Enter start · Esc cancel";
+        let hint =
+            "p pick · r reword · e edit · s squash · f fixup · d drop · Shift+K/J move · Ctrl+Enter start · Esc cancel";
         self.te.draw(
             cv,
             ui,
@@ -373,6 +580,7 @@ impl Ui {
         let steps = plan.steps.clone();
         let (sel, top) = (plan.sel, plan.top.min(n.saturating_sub(1)));
         let editing = plan.editing.clone();
+        let (along, take_along) = (plan.along.clone(), plan.take_along);
         let old = cv.set_clip(cv.clip().intersect(list));
         for row in top..(top + fit).min(n) {
             let s = &steps[n - 1 - row];
@@ -386,10 +594,11 @@ impl Ui {
             }
             hits.push((r, RHit::Row(row)));
             let b = (r.y as f32 + r.h as f32 / 2.0 + self.pf(4.5)).round();
-            // The action as a calm matte pill (click cycles it).
+            // The action as a calm matte pill (a click offers the others).
             let (label, fg, bg) = match &s.action {
                 Action::Pick => ("pick", TEXT_2(), BG_PANEL()),
                 Action::Reword(_) => ("reword", ACCENT_FG(), ACCENT_SOFT()),
+                Action::Edit => ("edit", REMOTE_FG(), REMOTE_BG()),
                 Action::Squash => ("squash", TAG_FG(), TAG_BG()),
                 Action::Fixup => ("fixup", TAG_FG(), TAG_BG()),
                 Action::Drop => ("drop", DEL_TEXT(), DEL_BG()),
@@ -412,7 +621,21 @@ impl Ui {
             let sx = pill.right() as f32 + self.pf(14.0);
             self.te.draw(cv, mono, self.pf(11.5), sx, b, &s.sha[..s.sha.len().min(8)], TEXT_3(), self.pf(70.0));
             let tx = sx + self.pf(78.0);
-            let right = r.right() as f32 - self.pf(70.0);
+            let mut right = r.right() as f32 - self.pf(70.0);
+            // The branches here: bright when they move along.
+            for a in along.iter().filter(|a| a.sha == s.sha).rev() {
+                let (fs, most) = (self.pf(11.0), self.pf(130.0));
+                let label = fit_middle(&mut self.te, ui, fs, &a.branch, most);
+                let w = self.te.measure(ui, fs, &label) + self.pf(25.0);
+                if right - w < tx + self.pf(200.0) {
+                    break;
+                }
+                right -= w;
+                let color = if take_along { LOCAL_FG() } else { TEXT_4() };
+                let chip = Chip { label, glyph: Some(Glyph::Branch), color, head: false, w };
+                self.paint_chip(cv, &chip, right, r, b);
+                right -= self.pf(5.0);
+            }
             let dropped = s.action == Action::Drop;
             if row == sel
                 && let Some(f) = &editing
@@ -440,6 +663,7 @@ impl Ui {
                     Action::Squash => Some("↓ into the commit below, both messages"),
                     Action::Fixup => Some("↓ into the commit below, its message"),
                     Action::Reword(_) => Some("new message"),
+                    Action::Edit => Some("stops here, so that you can change it"),
                     _ => None,
                 };
                 if let Some(nt) = note {
@@ -511,20 +735,29 @@ impl Ui {
             hits.push((r, hit));
             bx = r.x - self.px(8.0);
         }
-        let msg = problem.unwrap_or_else(|| {
-            "ffwd keeps the current tip as a backup ref; conflicts stop the rebase in Local Changes.".to_string()
-        });
-        let c = if ffwd_core::rebase::check(&steps).is_some() { DEL() } else { TEXT_3() };
-        self.te.draw(
-            cv,
-            ui,
-            self.pf(12.0),
-            x0,
-            (fy as f32 + self.pf(21.0)).round(),
-            &msg,
-            c,
-            (bx - area.x) as f32 - self.pf(40.0),
-        );
+        let room = (bx - area.x) as f32 - self.pf(40.0);
+        if problem.is_none() && !along.is_empty() {
+            // The other branches: as many names as fit, else how many.
+            let names: Vec<&str> = along.iter().map(|a| a.branch.as_str()).collect();
+            let count =
+                if names.len() == 1 { "1 other branch".into() } else { format!("{} other branches", names.len()) };
+            let says = [
+                format!("Move {} along (u)", listed(&names)),
+                format!("Move {count} along (u)"),
+                format!("{count} (u)"),
+            ];
+            let fits = says.iter().find(|t| self.te.measure(ui, self.pf(12.5), t) + self.pf(36.0) <= room);
+            let hot = self.is_hot(Hot::Rebase(hits.len()));
+            let label = fits.unwrap_or(&says[2]).clone();
+            let r = self.checkbox(cv, x0 as i32 - self.px(8.0), fy + self.px(1.0), &label, take_along, hot);
+            hits.push((r, RHit::Along));
+        } else {
+            let c = if problem.is_some() { DEL() } else { TEXT_3() };
+            let msg = problem.unwrap_or_else(|| {
+                "ffwd keeps the current tip as a backup ref; conflicts stop the rebase in Local Changes.".to_string()
+            });
+            self.te.draw(cv, ui, self.pf(12.0), x0, (fy as f32 + self.pf(21.0)).round(), &msg, c, room);
+        }
         if let Some(RebaseState::Ready(p)) = &mut self.r.rebase {
             p.hits = hits;
         }
@@ -538,7 +771,8 @@ mod tests {
     fn plan(n: usize) -> Plan {
         let steps =
             (0..n).map(|i| Step { sha: format!("{i:040}"), subject: format!("c{i}"), action: Action::Pick }).collect();
-        Plan { base: None, steps, sel: 0, top: 0, editing: None, hits: Vec::new() }
+        let (along, take_along) = (Vec::new(), false);
+        Plan { base: None, steps, sel: 0, top: 0, editing: None, along, take_along, hits: Vec::new() }
     }
 
     #[test]
@@ -552,7 +786,7 @@ mod tests {
         p.sel = 0;
         p.shift(true); // the newest cannot go higher
         assert_eq!(p.steps[2].subject, "c2");
-        assert_eq!(cycle(&Action::Pick, "s"), Action::Reword("s".into()));
-        assert_eq!(cycle(&Action::Drop, "s"), Action::Pick);
+        assert_eq!(listed(&["a"]), "a");
+        assert_eq!(listed(&["a", "b", "c"]), "a, b and c");
     }
 }

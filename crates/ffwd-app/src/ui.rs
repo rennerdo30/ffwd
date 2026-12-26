@@ -1922,7 +1922,7 @@ impl Ui {
             Msg::Changes(r) => self.on_changes(r),
             Msg::Ignored(r) => self.on_ignored(r),
             Msg::ChangesDiff { seq, result } => self.on_changes_diff(seq, result),
-            Msg::ChangesOp { commit, result } => self.on_changes_op(commit, result),
+            Msg::ChangesOp { commit, push, result } => self.on_changes_op(commit, push, result),
             Msg::MessageSetup(s) => self.on_message_setup(s),
             Msg::LastMessage(m) => self.on_last_message(m),
             Msg::Discarded(b) => self.r.changes.undo.push(b),
@@ -1935,7 +1935,8 @@ impl Ui {
             Msg::TagInfo(name, info) => self.on_tag_info(name, info),
             Msg::StashWaits(id) => self.r.changes.stash_waits = Some(id),
             Msg::SearchBatch { seq, ids, done } => self.on_search_batch(seq, ids, done),
-            Msg::InProgress(k) => {
+            Msg::InProgress(k, stop) => {
+                self.on_rebase_stop(stop.map(|s| *s));
                 let was = self.r.changes.in_progress;
                 if was != k {
                     self.r.changes.in_progress = k;
@@ -2043,6 +2044,7 @@ impl Ui {
         self.diff_max = false;
         self.r.changes.conflict = None;
         self.r.changes.in_progress = None;
+        self.r.changes.stop = None;
         self.hot = None;
         self.pressed = None;
         self.side_here_hot = false;
@@ -2082,8 +2084,10 @@ impl Ui {
     /// Demo / snapshot helper: opens an in-memory interactive rebase plan.
     pub fn demo_open_rebase(&mut self, base: Option<String>, steps: Vec<ffwd_core::rebase::Step>) {
         self.r.rebase = Some(rebase_view::RebaseState::Loading(None));
-        self.on_rebase_plan(Ok((base, steps)));
+        let update_refs = true;
+        self.on_rebase_plan(Ok(ffwd_core::rebase::Planned { base, steps, update_refs }));
         self.snapshot_rebase_demo();
+        self.demo_along("feature/diff-overview");
     }
 
     /// Demo / snapshot helper: returns active clickable hit rectangles for `--audit`.
@@ -4069,7 +4073,7 @@ impl Ui {
                 if let Ok(s) = ffwd_core::refs::status(&g) {
                     sink(Msg::Status(s));
                 }
-                sink(Msg::InProgress(ffwd_core::refops::in_progress(&g)));
+                crate::work::tell_progress(&g, sink);
             });
         }
     }
@@ -5689,6 +5693,9 @@ mod forecast_tests;
 #[cfg(test)]
 #[path = "ui_message_tests.rs"]
 mod message_tests;
+#[cfg(test)]
+#[path = "ui_rebase_tests.rs"]
+mod rebase_tests;
 #[cfg(test)]
 #[path = "ui_reload_tests.rs"]
 mod reload_tests;

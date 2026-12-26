@@ -86,6 +86,12 @@ impl Ui {
         c.desc = TextArea::new(rest.trim_start_matches('\n'));
     }
 
+    /// The message as it stands in the fields.
+    pub(super) fn changes_message(&self) -> String {
+        let c = &self.r.changes;
+        ffwd_core::changes::message(c.subject.text(), &c.desc.text()).trim_end().to_string()
+    }
+
     /// The newest committed messages, newest first.
     pub(super) fn recent_messages(&self) -> Vec<String> {
         let back = |m: &String| m.replace('\u{1}', "\n").replace('\u{2}', "|");
