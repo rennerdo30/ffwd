@@ -45,6 +45,8 @@ mod files_view;
 mod rebase_view;
 #[path = "ui_reflog.rs"]
 mod reflog_view;
+#[path = "ui_reload.rs"]
+mod reload;
 pub use files_view::{Loaded as FileLoaded, TreeResult as FilesTreeResult};
 #[path = "ui_icons.rs"]
 mod icons;
@@ -468,8 +470,11 @@ pub struct RepoState {
     op: Option<Op>,
     /// Set to cancel the running fetch, pull or push.
     op_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// After a reload, the commit to select again once it streams in.
-    reselect: Option<Oid>,
+    /// The row selected without knowing HEAD; unless the user moved on, HEAD
+    /// is selected once the branches are read.
+    want_head: Option<usize>,
+    /// The history that is read again, while the old one still shows.
+    reread: Option<reload::Reread>,
     /// The Local Changes view replaces history and details (FF-35).
     pub changes_view: bool,
     pub changes: changes_view::Changes,
@@ -488,6 +493,8 @@ pub struct RepoState {
     /// Open pull requests (GitHub through gh); `Err` holds why not (or
     /// "loading").
     pub prs: Option<Result<Vec<ffwd_core::hosting::PullRequest>, String>>,
+    /// Asked for since the last reload; the old ones show until the answer.
+    pub(super) prs_asked: bool,
     /// CI status by commit, with the deciding run's URL (FF-24).
     pub ci: HashMap<Oid, (ffwd_core::hosting::Ci, String)>,
     /// Commits to push and to pull (marked in the list).
@@ -1051,6 +1058,9 @@ impl Ui {
         if self.r.files_view {
             self.load_files_tree();
         }
+        if start && self.r.reflog_view {
+            self.load_reflog();
+        }
         self.palette = None;
         self.title_dirty = true;
         self.damage.full = true;
@@ -1151,47 +1161,6 @@ impl Ui {
         if let Some(p) = self.closed_tabs.pop() {
             self.open_tab(p);
         }
-    }
-
-    /// Reloads the active repository (after a fetch, pull or push) and
-    /// selects the same commit again once it is back.
-    fn reload_current(&mut self) {
-        let Some(tab) = self.tabs.get_mut(self.cur_tab) else { return };
-        let path = tab.path.clone();
-        let reselect = self.r.commits.get(self.r.sel).map(|c| c.id);
-        let id = self.take_id();
-        let tab = &mut self.tabs[self.cur_tab];
-        tab.id = id;
-        tab.started = false;
-        let name = std::mem::take(&mut self.r.repo_name);
-        let (git, tz, notice) = (self.r.git.take(), self.r.tz, self.notice.take());
-        let (changes_view, changes) = (self.r.changes_view, std::mem::take(&mut self.r.changes));
-        let (files_view, files) = (self.r.files_view, std::mem::take(&mut self.r.files));
-        let activity_view = self.r.activity_view;
-        let reflog_view = self.r.reflog_view;
-        let side_sel = std::mem::take(&mut self.r.side_sel);
-        // Refs picked for a batch stay picked across the reload (FF-36).
-        let side_multi = std::mem::take(&mut self.r.side_multi);
-        let undo_point = self.r.undo_point.take();
-        self.r = RepoState {
-            repo_name: name,
-            git,
-            tz,
-            reselect,
-            side_sel,
-            changes_view,
-            changes,
-            files_view,
-            files,
-            activity_view,
-            reflog_view,
-            side_multi,
-            undo_point,
-            ..Default::default()
-        };
-        self.notice = notice;
-        let _ = path;
-        self.activate_current();
     }
 
     /// Routes a loader message to its tab: applied now for the active tab,
@@ -1645,6 +1614,13 @@ impl Ui {
                 self.watch_git_dir();
                 self.index_chips();
                 self.rebuild_side();
+                let head = self.r.refs.head.and_then(|h| self.r.by_id.get(&h)).map(|i| *i as usize);
+                if let (Some(row), Some(head)) = (self.r.want_head.take(), head)
+                    && row == self.r.sel
+                    && row != head
+                {
+                    self.select(head);
+                }
                 self.damage.rects.extend([self.lay.side, self.lay.top]);
                 self.damage_visible_rows();
                 if self.r.rebase.is_some() {
@@ -1665,7 +1641,10 @@ impl Ui {
                 // The tab shows a dot for uncommitted changes.
                 self.damage.rects.push(self.lay.tabs);
             }
-            Msg::Log { batch, done, elapsed_ms } => {
+            Msg::Log { mut batch, done, elapsed_ms } => {
+                if self.reread_batch(&mut batch, done, elapsed_ms) {
+                    return;
+                }
                 let was_empty = self.r.commits.is_empty();
                 let start = self.r.commits.len();
                 let lanes = self.graph_lanes_shown();
@@ -1682,16 +1661,6 @@ impl Ui {
                 self.r.log_ms = elapsed_ms;
                 if was_empty && !self.r.commits.is_empty() {
                     self.index_chips();
-                    if self.r.reselect.is_none() {
-                        self.select_head_or_first();
-                    }
-                }
-                if let Some(id) = self.r.reselect
-                    && let Some(&row) = self.r.by_id.get(&id)
-                {
-                    self.r.reselect = None;
-                    self.select(row as usize);
-                } else if done && self.r.reselect.take().is_some() {
                     self.select_head_or_first();
                 }
                 // Only rows that became visible need paint.
@@ -2133,6 +2102,8 @@ impl Ui {
     fn select_head_or_first(&mut self) {
         let head = self.r.refs.head.and_then(|h| self.r.by_id.get(&h).copied());
         self.select(head.map_or(0, |i| i as usize));
+        // The branches are still being read: they know better.
+        self.r.want_head = self.r.refs.key.is_none().then_some(self.r.sel);
     }
 
     // ------------------------------------------------------------ selection
@@ -3115,15 +3086,7 @@ impl Ui {
         let on = t.head_only;
         self.set_notice(if on { "Showing the current branch only".into() } else { "Showing all branches".into() });
         // An open search stays and runs again over the new scope.
-        let search = self.r.search.take();
         self.reload_current();
-        if let Some(s) = search {
-            let run = !s.input.text().trim().is_empty();
-            self.r.search = Some(s);
-            if run {
-                self.restart_search();
-            }
-        }
     }
 
     /// Whether ffwd asks the hosting site (setting `hosting.enabled`,
@@ -3964,15 +3927,7 @@ impl Ui {
         if self.r.refs.key.is_none() || self.r.op.is_some() {
             return;
         }
-        let search = self.r.search.take();
         self.reload_current();
-        if let Some(s) = search {
-            let run = !s.input.text().trim().is_empty();
-            self.r.search = Some(s);
-            if run {
-                self.restart_search();
-            }
-        }
     }
 
     /// Watches the current repository's `.git` folder, so a commit made in
@@ -4181,7 +4136,7 @@ impl Ui {
             cv.fill(head, BG());
             cv.fill(Rect::new(head.x, head.bottom() - 1, head.w, 1), BORDER_SOFT());
             let base = (head.y as f32 + head.h as f32 / 2.0 + self.pf(4.0)).round();
-            let n = if self.r.log_done {
+            let n = if self.history_whole() {
                 fmt::num(self.r.commits.len())
             } else {
                 format!("{}…", fmt::num(self.r.commits.len()))
@@ -4277,7 +4232,7 @@ impl Ui {
         };
         cv.fill(r, bg);
         if row >= self.r.commits.len() {
-            if !self.r.log_done && row < self.r.top + self.visible_rows() {
+            if !self.history_whole() && row < self.r.top + self.visible_rows() {
                 // Placeholder bars while history streams in: solid, no animation.
                 let y = r.y + r.h / 2 - self.px(4.0);
                 cv.fill_round(Rect::new(text_x as i32, y, self.px(240.0), self.px(8.0)), self.pf(4.0), BG_HOVER());
@@ -5162,10 +5117,8 @@ impl Ui {
             Some((DEL(), e.clone()))
         } else if let Some(n) = &self.notice {
             Some((MOD(), n.clone()))
-        } else if !self.r.log_done {
-            Some((TEXT_4(), format!("Reading history · {} commits", fmt::num(self.r.commits.len()))))
         } else {
-            None
+            self.reading_history().map(|n| (TEXT_4(), format!("Reading history · {} commits", fmt::num(n))))
         };
         // Silent, it is not there: the sidebar and the content run down to
         // the window's edge.
@@ -5506,6 +5459,9 @@ mod discard_tests;
 #[cfg(test)]
 #[path = "ui_filepick_tests.rs"]
 mod file_pick_tests;
+#[cfg(test)]
+#[path = "ui_reload_tests.rs"]
+mod reload_tests;
 #[cfg(test)]
 #[path = "ui_repaint_tests.rs"]
 mod repaint_tests;
