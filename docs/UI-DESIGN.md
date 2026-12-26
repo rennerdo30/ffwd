@@ -203,7 +203,7 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 ## Interactive rebase (FF-37)
 
 - **Open:** a commit's menu ("Interactive rebase <branch> from <sha>…"), `Ctrl+Shift+R` on the selected commit, or the palette. The plan holds that commit and everything above it up to HEAD, newest first like the history.
-- **Per commit:** an action pill (click cycles it) or keys `p` pick, `r` reword (edit the subject in place, `Enter` keeps it; the description stays), `s` squash, `f` fixup, `d` drop. Squash and fixup fold into the commit below (older); dropped commits are struck through.
+- **Per commit:** an action pill (a click, or a right click on the row, offers the others) or keys `p` pick, `r` reword (edit the subject in place, `Enter` keeps it; the description stays), `e` edit, `s` squash, `f` fixup, `d` drop. Squash and fixup fold into the commit below (older); dropped commits are struck through.
 - **Order:** `Shift+K` / `Shift+J` or the arrows on the selected row.
 - **Run:** `Ctrl+Enter` or **Start rebase**. The footer says why a plan cannot run (for example the oldest kept commit squashing into nothing).
 - **Safety:**
@@ -212,6 +212,13 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - Git never opens an editor;
   - conflicts stop the rebase, and the Local Changes banner continues or aborts it;
   - ranges with merge commits are refused (history stays linear).
+- **Edit** stops the rebase after that commit:
+  - Local Changes opens with the commit's message and Amend on. The banner says "Editing abc1234 <subject> · 2 of 5". A message that was being written before comes back at the end.
+  - **Continue** puts the staged changes and the message into the commit and goes on. Changes that are not staged are a question, since Git would refuse.
+  - **Take apart** makes the commit's changes uncommitted, to be committed in parts. Continue refuses as long as nothing is committed again: with new files only, Git would go on and the commit would be gone. If only a part is committed again, Continue names the new files that would be left out, and asks.
+  - **Push after the commit** waits: nothing is pushed in the middle of a rebase, nor because one goes on.
+- **Other branches in between** show as chips on their commits. **Move part along** (`u`) lets them follow, also into the commit that theirs is folded into. It starts as Git's `rebase.updateRefs` says, else off. A branch that another worktree has checked out stays. Undo takes them back with the rest; one that has moved on since stays and is named.
+- **At conflicts** the banner names the commit that has them, and which of how many it is.
 
 ## Submodules (FF-45, FF-54)
 

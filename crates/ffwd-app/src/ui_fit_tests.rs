@@ -79,6 +79,42 @@ fn the_toolbar_fits_whatever_it_says() {
     }
 }
 
+/// The banner of a stopped operation in every width of its pane, with one
+/// conflict, several, and while a commit is being edited: all its buttons
+/// are there, and it says what is going on.
+#[test]
+fn the_banner_fits_in_every_width() {
+    use super::conflict_view::KHit;
+    let all = [KHit::Abort, KHit::AllTheirs, KHit::AllOurs, KHit::Continue];
+    let mut bad = Vec::new();
+    for (fonts, mut ui) in windows() {
+        for screen in ["conflict", "changes-editing"] {
+            for (scale, width) in [(1.0, 1.0), (1.0, 300.0), (1.0, 420.0), (1.0, 500.0), (1.0, 620.0), (1.4, 1.0)] {
+                ui.resize(1280, 800, scale);
+                ui.split_set(Split::ChangesLeft, Some(width));
+                assert_eq!(demo::apply_screen(&mut ui, screen), Ok(false));
+                for conflicts in if screen == "conflict" { vec![1, 2, 12] } else { vec![0] } {
+                    ui.r.changes.conflicts = conflicts;
+                    let mut px = vec![0u32; 1280 * 800];
+                    ui.paint(&mut Canvas::new(&mut px, 1280, 800), true);
+                    let what = format!("{screen}, {width} wide at {scale}, {fonts}, {conflicts} conflicts");
+                    bad.extend(crate::audit::outside(&ui).iter().map(|(t, r)| format!("{what}: {t} {r:?} is outside")));
+                    let over = crate::audit::overlaps(&ui);
+                    bad.extend(over.iter().map(|(a, b, n)| format!("{what}: {a:?} and {b:?} overlap by {n} px")));
+                    let has = |k: KHit| ui.r.changes.hits.iter().any(|h| h.1 == changes_view::CHit::Conflict(k));
+                    let wanted = match conflicts {
+                        0 => vec![KHit::Abort, KHit::Split, KHit::Continue],
+                        1 => vec![KHit::Abort],
+                        _ => all[..3].to_vec(),
+                    };
+                    bad.extend(wanted.into_iter().filter(|k| !has(*k)).map(|k| format!("{what}: no {k:?}")));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// Pointing at the button of a running operation offers to cancel it, and
 /// nothing moves under the pointer.
 #[test]
@@ -130,9 +166,13 @@ fn the_rebase_plan_by_mouse() {
     press(&mut ui, RHit::Row(3));
     let (sel, before) = plan(&ui);
     assert_eq!((sel, before[3].0.as_str()), (3, "pick"));
+    // A click on the action offers what else can happen to it.
     press(&mut ui, RHit::Action(3));
+    let labels: Vec<String> = ui.menu.as_ref().unwrap().items.iter().map(|i| i.label.clone()).collect();
+    let k = labels.iter().position(|l| l.starts_with("Stop there to change it")).unwrap();
+    ui.menu_activate(k);
     let (_, after) = plan(&ui);
-    assert_ne!(after[3].0, "pick", "a click on the action changes it");
+    assert_eq!(after[3].0, "edit");
     press(&mut ui, RHit::Up(3));
     let (sel, moved) = plan(&ui);
     assert_eq!((sel, &moved[2].1), (2, &before[3].1), "the arrow moves the commit up");

@@ -117,6 +117,8 @@ pub enum KHit {
     Save,
     Continue,
     Abort,
+    /// Take the commit apart that is being edited.
+    Split,
     /// Every conflicted file at once.
     AllOurs,
     AllTheirs,
@@ -404,6 +406,8 @@ impl Ui {
                     self.run_change_op(crate::work::ChangeOp::TakeSide(p, ours), "Resolving");
                 }
             }
+            KHit::Split => self.run_refop(crate::work::RefOp::RebaseSplit),
+            KHit::Continue if self.editing_commit() => self.go_on(),
             KHit::Continue => {
                 if let Some(kind) = self.r.changes.in_progress {
                     self.run_change_op(crate::work::ChangeOp::Continue(kind), "Continuing");
@@ -464,15 +468,18 @@ impl Ui {
         let Some(kind) = self.r.changes.in_progress else { return };
         let (ui, semi) = (self.f.ui, self.f.semi);
         let conflicts = self.r.changes.conflicts;
+        let stop = self.r.changes.stop.clone();
         cv.fill(r, BG());
         cv.fill(Rect::new(r.x, r.y, self.px(3.0).max(2), r.h), if conflicts > 0 { DEL() } else { MOD() });
         cv.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), BORDER_SOFT());
-        // Two rows: the state on top, the buttons below, right-aligned.
-        let two = r.h > self.px(50.0);
-        let (row1, row2) = if two {
-            (Rect::new(r.x, r.y, r.w, self.px(30.0)), Rect::new(r.x, r.y + self.px(28.0), r.w, r.h - self.px(28.0)))
+        // Two rows: the state on top, the buttons below, right-aligned. In
+        // three the all-files buttons have the middle one.
+        let (two, three) = (r.h > self.px(50.0), r.h > self.px(80.0));
+        let below = |y: i32| Rect::new(r.x, r.y + y, r.w, self.px(38.0));
+        let (row1, row2, row3) = if two {
+            (Rect::new(r.x, r.y, r.w, self.px(30.0)), below(self.px(28.0)), below(self.px(60.0)))
         } else {
-            (r, r)
+            (r, r, r)
         };
         let base = (row1.y as f32 + row1.h as f32 / 2.0 + self.pf(4.5)).round();
         let mut x = r.right() - self.px(10.0);
@@ -480,34 +487,50 @@ impl Ui {
             ("Abort…", KHit::Abort, true),
             ("All theirs…", KHit::AllTheirs, conflicts > 1),
             ("All ours…", KHit::AllOurs, conflicts > 1),
+            ("Take apart", KHit::Split, stop.as_ref().is_some_and(|s| s.edit && !s.apart)),
             ("Continue", KHit::Continue, conflicts == 0),
         ];
-        for (label, hit, enabled) in buttons {
-            // The all-files buttons only show with several conflicts.
-            if matches!(hit, KHit::AllOurs | KHit::AllTheirs) && !enabled {
-                continue;
+        // The all-files buttons only show with several conflicts, taking
+        // apart only where a commit is being edited.
+        let all_files = |k: KHit| matches!(k, KHit::AllOurs | KHit::AllTheirs);
+        let shown = buttons.into_iter().filter(|b| b.2 || !(all_files(b.1) || b.1 == KHit::Split));
+        let (upper, lower): (Vec<_>, Vec<_>) = shown.partition(|b| !three || all_files(b.1));
+        let placed = [(row2, upper), (row3, lower)].into_iter().flat_map(|(row, buttons)| {
+            // Narrower buttons rather than some outside the pane.
+            let n = buttons.len().max(1) as f32;
+            let text: f32 = buttons.iter().map(|b| self.te.measure(semi, self.pf(11.5), b.0)).sum();
+            let spare = r.w as f32 - self.pf(20.0) - self.pf(6.0) * (n - 1.0) - text;
+            let pad = (spare / n).clamp(self.pf(8.0), self.pf(22.0));
+            buttons.into_iter().enumerate().map(move |(i, b)| (row, i == 0, pad, b))
+        });
+        let placed: Vec<_> = placed.collect();
+        for (row, first, pad, (label, hit, enabled)) in placed {
+            if first {
+                x = r.right() - self.px(10.0);
             }
-            let w = (self.te.measure(semi, self.pf(11.5), label) + self.pf(22.0)) as i32;
-            let b = Rect::new(x - w, row2.y + self.px(5.0), w, row2.h - self.px(10.0));
+            let w = (self.te.measure(semi, self.pf(11.5), label) + pad) as i32;
+            let b = Rect::new(x - w, row.y + self.px(5.0), w, row.h - self.px(10.0));
             let hot = self.is_hot(Hot::Change(hits.len()));
             // Continue is the primary action, Abort the dangerous one; the
             // all-files choices are plain buttons (they ask first anyway).
-            let (bg, border, fg) = match (enabled, hit, hot) {
-                (_, KHit::Continue, _) | (false, ..) => {
+            // With a commit taken apart, committing its parts comes first.
+            let main = hit == KHit::Continue && !stop.as_ref().is_some_and(|s| s.apart);
+            let (bg, border, fg) = match (main || !enabled, hit, hot) {
+                (true, ..) => {
                     let (bg, fg) = self.primary_colors(Hot::Change(hits.len()), enabled);
                     (bg, bg, fg)
                 }
-                (true, KHit::Abort, true) => (DEL_BG(), DEL(), DEL_TEXT()),
-                (true, KHit::Abort, false) => (BG_PANEL(), DANGER_BORDER(), DEL()),
-                (true, _, true) => (CONTROL_HOVER(), BORDER_HOVER(), TEXT()),
-                (true, _, false) => (BG_PANEL(), BORDER_SOFT(), TEXT_2()),
+                (false, KHit::Abort, true) => (DEL_BG(), DEL(), DEL_TEXT()),
+                (false, KHit::Abort, false) => (BG_PANEL(), DANGER_BORDER(), DEL()),
+                (false, _, true) => (CONTROL_HOVER(), BORDER_HOVER(), TEXT()),
+                (false, _, false) => (BG_PANEL(), BORDER_SOFT(), TEXT_2()),
             };
             cv.round_border(b, self.pf(5.0), border, bg);
             self.te.draw(
                 cv,
                 semi,
                 self.pf(11.5),
-                b.x as f32 + self.pf(11.0),
+                b.x as f32 + pad / 2.0,
                 (b.y as f32 + b.h as f32 / 2.0 + self.pf(4.0)).round(),
                 label,
                 fg,
@@ -522,14 +545,33 @@ impl Ui {
         let tx = r.x as f32 + self.pf(14.0);
         let room = if two { r.w as f32 - self.pf(28.0) } else { x as f32 - self.pf(12.0) - tx };
         let k = title_case(kind);
+        let texts = match &stop {
+            Some(s) if s.edit => {
+                let does = if s.apart { "Taken apart" } else { "Editing" };
+                let (at, all) = (format!("{does}: {}", s.short), format!(" · {} of {}", s.nr, s.of));
+                vec![format!("{at} {}{all}", s.subject), format!("{at}{all}"), at]
+            }
+            // Which commit has the conflicts.
+            Some(s) if conflicts > 0 => {
+                let files = if conflicts == 1 { "1 file".to_string() } else { format!("{conflicts} files") };
+                let at = format!("{k} stopped at {}", s.short);
+                vec![
+                    format!("{at} {} · {} of {} · conflicts in {files}", s.subject, s.nr, s.of),
+                    format!("{at} · {} of {} · conflicts in {files}", s.nr, s.of),
+                    format!("{at} · {conflicts}"),
+                ]
+            }
+            _ => Vec::new(),
+        };
         let long = if conflicts > 0 {
             format!("{k} stopped · {conflicts} conflicted file{}", if conflicts == 1 { "" } else { "s" })
         } else {
             format!("{k} stopped · all conflicts resolved")
         };
         let short = if conflicts > 0 { format!("{k} stopped · {conflicts}") } else { format!("{k} stopped") };
-        let text = [long, short, format!("{k} stopped")]
+        let text = texts
             .into_iter()
+            .chain([long, short, format!("{k} stopped")])
             .find(|t| self.te.measure(semi, self.pf(12.5), t) <= room)
             .unwrap_or_default();
         self.te.draw(cv, semi, self.pf(12.5), tx, base, &text, TEXT(), room.max(0.0));

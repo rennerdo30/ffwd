@@ -96,7 +96,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Rebase | **Built** | Backup ref first |
 | Merge or rebase by drag and drop on the sidebar | M2 | |
 | Conflict prediction before merge, rebase, cherry-pick, revert, apply patch | **Built** | The merge and rebase dialogs say "No conflicts" or name the files, and for several commits the one it stops at. A cherry-pick or revert that would stop asks first. `git merge-tree` on a worker, with nothing written to the repository; needs Git 2.40 (for several commits 2.45) |
-| Interactive rebase: dialog, quick actions, multi-select, amend during rebase, `--update-refs` | Partial | Plan view with pick, reword, squash, fixup, drop and reordering; no editor ever opens; backup ref; autostash. Rewording keeps the description. Edit stops and `--update-refs` come later |
+| Interactive rebase: dialog, quick actions, multi-select, amend during rebase, `--update-refs` | **Built** | Plan view with pick, reword, edit, squash, fixup, drop and reordering; no editor ever opens; backup ref; autostash. Rewording keeps the description. At an edit stop the commit can be changed or taken apart in Local Changes. Other branches in between can move along |
 | Reorder and squash by drag and drop in the commit list | M2 | |
 | Squash, drop, cherry-pick, revert several commits | **Built** | Pick commits with Ctrl+click, Shift+click, Shift+↑ ↓ or the commit menu. Squash and drop open the prepared plan |
 | Cherry-pick and revert, merge commits too | **Built** | For a merge ffwd asks which side is meant and names both. Commits that change nothing are skipped |
@@ -177,7 +177,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Merge images, LFS files and submodules | M2 | |
 | External merge tools (many presets, several configured); scene-file merge tools | **Built** | Settings lists every merge tool Git can start on this PC (installed and user-defined); the choice overrides the Git config. Scene-file tools work as user-defined Git tools |
 | Diff of conflicted files resolved in an external editor | M2 | |
-| Revision links during a conflicted rebase | M2 | |
+| Revision links during a conflicted rebase | Partial | The banner names the commit that has the conflicts, and which of how many it is. A link to it comes later |
 
 ## 11. Files, history and blame (FF-43)
 

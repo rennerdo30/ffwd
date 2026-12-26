@@ -92,6 +92,10 @@ pub struct Changes {
     pub strip: Rect,
     /// A stopped merge, rebase, cherry-pick or revert.
     pub in_progress: Option<&'static str>,
+    /// Where a stopped rebase stands.
+    pub stop: Option<ffwd_core::rebase::Stop>,
+    /// The message that was being written when a commit came to be edited.
+    pub draft: Option<String>,
     /// Changes from before it wait in the stash with this commit (FF-38).
     pub stash_waits: Option<String>,
     /// The same, once the notice offers to put them back.
@@ -147,6 +151,8 @@ impl Default for Changes {
             tops: [0, 0],
             diff: None,
             in_progress: None,
+            stop: None,
+            draft: None,
             stash_waits: None,
             stash_offer: None,
             conflict: None,
@@ -215,12 +221,19 @@ impl Ui {
         let commit = Rect::new(left.x, left.bottom() - ch, left.w, ch);
         let head = self.px(32.0);
         // The stopped-operation banner: two rows (state, then buttons)
-        // when the column is too narrow for both in one (FF-57).
-        let two_rows = lw < self.px(if self.r.changes.conflicts > 1 { 590.0 } else { 400.0 });
-        let bh = match (self.r.changes.in_progress.is_some(), two_rows) {
-            (false, _) => 0,
-            (true, false) => self.px(36.0),
-            (true, true) => self.px(66.0),
+        // when the column is too narrow for both in one (FF-57), three when
+        // it is too narrow for the buttons of several conflicts.
+        let several = self.r.changes.conflicts > 1;
+        let one_row = match several {
+            true => 590.0,
+            false if self.editing_commit() => 480.0,
+            false => 400.0,
+        };
+        let bh = match self.r.changes.in_progress {
+            None => 0,
+            Some(_) if lw >= self.px(one_row) => self.px(36.0),
+            Some(_) if several && lw < self.px(400.0) => self.px(98.0),
+            Some(_) => self.px(66.0),
         };
         let banner = Rect::new(left.x, left.y, left.w, bh);
         let lists_h = (commit.y - left.y - bh - 2 * head).max(0);
@@ -465,7 +478,7 @@ impl Ui {
         self.settings.get("commit.push") == Some("true")
     }
 
-    pub(super) fn on_changes_op(&mut self, commit: bool, r: Result<String, String>) {
+    pub(super) fn on_changes_op(&mut self, commit: bool, push: bool, r: Result<String, String>) {
         self.r.changes.busy = None;
         match r {
             Ok(msg) => {
@@ -484,7 +497,7 @@ impl Ui {
                     self.set_notice(msg);
                     // History, refs and the sidebar changed.
                     self.reload_current();
-                    if self.push_after_commit() {
+                    if push && self.push_after_commit() {
                         // Commit and push: the push runs like the toolbar's.
                         self.start_op(ffwd_core::ops::Op::Push);
                     }
@@ -707,8 +720,7 @@ impl Ui {
 
     /// Keeps the committed message for Ctrl+R (the newest 20).
     fn remember_message(&mut self) {
-        let c = &self.r.changes;
-        let m = ffwd_core::changes::message(c.subject.text(), &c.desc.text()).trim_end().to_string();
+        let m = self.changes_message();
         if m.is_empty() {
             return;
         }
@@ -915,7 +927,7 @@ impl Ui {
         self.damage.rects.push(r);
     }
 
-    fn set_amend(&mut self, on: bool) {
+    pub(super) fn set_amend(&mut self, on: bool) {
         self.r.changes.amend = on;
         if on && self.only_template() {
             self.set_message("");
@@ -1738,8 +1750,17 @@ impl Ui {
         let kw = self.te.measure(ui, self.pf(10.5), kc);
         let w = self.te.measure(semi, self.pf(12.5), &label) + kw + self.pf(40.0);
         let cb = Rect::new(r.right() - pad - w as i32, by, w as i32, self.px(30.0));
-        let (bg, fg) = self.primary_colors(Hot::Change(hits.len()), can);
-        cv.fill_round(cb, self.pf(6.0), bg);
+        // One main action: while a commit is being edited that is Continue,
+        // which takes the changes and the message along.
+        let h = Hot::Change(hits.len());
+        let (bg, border, fg) = if can && amend && self.editing_commit() {
+            let (bg, border) = self.control_colors(h, BG_PANEL(), BORDER_SOFT());
+            (bg, border, TEXT_2())
+        } else {
+            let (bg, fg) = self.primary_colors(h, can);
+            (bg, bg, fg)
+        };
+        cv.round_border(cb, self.pf(6.0), border, bg);
         self.te.draw(
             cv,
             semi,

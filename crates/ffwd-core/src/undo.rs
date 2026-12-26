@@ -28,6 +28,35 @@ pub struct Point {
     pub how: Back,
     /// This point takes back an undo.
     pub redo: bool,
+    /// Other branches that moved with it.
+    pub others: Vec<Other>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Other {
+    pub branch: String,
+    pub before: String,
+    pub after: String,
+}
+
+/// Every local branch and its commit.
+pub fn branches(git: &Git) -> Vec<(String, String)> {
+    let out = run(git, &["for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads"]);
+    let out = out.unwrap_or_default();
+    out.lines().filter_map(|l| l.split_once(' ')).map(|(id, name)| (name.to_string(), id.to_string())).collect()
+}
+
+impl Point {
+    /// With the branches that were elsewhere `before`.
+    pub fn with_others(mut self, git: &Git, before: &[(String, String)]) -> Point {
+        let now: std::collections::HashMap<String, String> = branches(git).into_iter().collect();
+        let moved = before.iter().filter(|(b, _)| *b != self.branch).filter_map(|(b, was)| {
+            let after = now.get(b).filter(|n| *n != was)?;
+            Some(Other { branch: b.clone(), before: was.clone(), after: after.clone() })
+        });
+        self.others = moved.collect();
+        self
+    }
 }
 
 /// The checked-out branch and its commit; `None` when detached or empty.
@@ -41,7 +70,15 @@ pub fn position(git: &Git) -> Option<(String, String)> {
 pub fn point(git: &Git, start: Option<(String, String)>, what: &str, how: Back) -> Option<Point> {
     let (branch, before) = start?;
     let (now, after) = position(git)?;
-    (now == branch && before != after).then(|| Point { branch, before, after, what: what.into(), how, redo: false })
+    (now == branch && before != after).then(|| Point {
+        branch,
+        before,
+        after,
+        what: what.into(),
+        how,
+        redo: false,
+        others: Vec::new(),
+    })
 }
 
 /// Files whose staged and unstaged versions both differ: resetting the index
@@ -77,8 +114,22 @@ pub fn undo(git: &Git, p: &Point) -> Result<String, OpError> {
         Back::Index => "--mixed",
     };
     match run(git, &["reset", "-q", mode, &p.before]) {
-        Ok(_) if p.redo => Ok(format!("Redone: {}", p.what)),
-        Ok(_) => Ok(format!("Undone: {}", p.what)),
+        Ok(_) => {
+            let done = if p.redo { "Redone" } else { "Undone" };
+            // Each only from where it was left: later work on it stays.
+            let stays: Vec<&str> = p
+                .others
+                .iter()
+                .filter(|o| {
+                    run(git, &["update-ref", &format!("refs/heads/{}", o.branch), &o.before, &o.after]).is_err()
+                })
+                .map(|o| o.branch.as_str())
+                .collect();
+            Ok(match stays[..] {
+                [] => format!("{done}: {}", p.what),
+                _ => format!("{done}: {}. Moved on since, so left alone: {}", p.what, stays.join(", ")),
+            })
+        }
         Err(e)
             if matches!(e, OpError::InTheWay(_))
                 || ["not uptodate", "would be overwritten"].iter().any(|w| e.to_string().contains(w)) =>
@@ -91,7 +142,9 @@ pub fn undo(git: &Git, p: &Point) -> Result<String, OpError> {
 
 /// The way back from the undo itself.
 pub fn reversed(p: &Point) -> Point {
-    Point { before: p.after.clone(), after: p.before.clone(), redo: !p.redo, ..p.clone() }
+    let back = |o: &Other| Other { branch: o.branch.clone(), before: o.after.clone(), after: o.before.clone() };
+    let others = p.others.iter().map(back).collect();
+    Point { before: p.after.clone(), after: p.before.clone(), redo: !p.redo, others, ..p.clone() }
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@ pub const SCREENS: &[&str] = &[
     "changes-picked",
     "changes-several",
     "changes-message",
+    "changes-editing",
     "diff-split",
     "conflict",
     "files",
@@ -492,8 +493,8 @@ fn populate_rebase(ui: &mut Ui) {
             action: RebaseAction::Pick,
         },
         RebaseStep {
-            sha: oid(4).to_string(),
-            subject: "perf(render): skip off-clip glyph rasterisation".into(),
+            sha: oid(6).to_string(),
+            subject: "feat(diff): clickable overview strip with change ticks".into(),
             action: RebaseAction::Pick,
         },
         RebaseStep {
@@ -555,6 +556,12 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         "changes-message" => {
             populate_changes(ui, false);
             ui.demo_message();
+            Ok(false)
+        }
+        // A rebase stopped at a commit to change.
+        "changes-editing" => {
+            populate_changes(ui, false);
+            ui.demo_edit_stop(oid(4).to_string());
             Ok(false)
         }
         // Two of three files picked, about to be stashed.
