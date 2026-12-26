@@ -83,7 +83,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Change the tracking branch; track a remote branch (stash and re-apply) | Partial | Branch menu: *Set upstream…* / *Change upstream…* (checks the remote branch exists, then `git branch --set-upstream-to`). Stash and re-apply come with FF-38 |
 | Fast-forward a branch without checking it out; several at once | M2 | |
 | Select stale local branches | M2 | |
-| Annotated and signed tags (with a message) | M1 | Tags are lightweight so far; the core takes a message |
+| Annotated and signed tags (with a message) | **Built** | One dialog: name, optional message, signing (GPG, SSH or X.509, through `git`; on by default when `tag.gpgSign` is). A tag's menu shows its message, tagger and signature |
 | Tags: create (`Ctrl+Shift+G`), delete, push one or many | **Built** | Create, delete, push and delete on the remote, one or several (pick them in the sidebar) |
 | Delete remote branches; create and delete remote repositories | M1 | |
 | Remember which sidebar items are expanded, per repository | **Built** | |

@@ -155,16 +155,18 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Keys:** `↑`/`↓` move; `j`/`k`/Space scroll the detail; `Ctrl+C` copies the entry with its commands and output; `Esc` goes back to the history.
 - **Privacy and memory:** the log lives in memory only, capped at 500 entries and 200 commands of 16 KB output each; nothing is written to disk.
 
-## Undo in the history (FF-72)
+## Several commits at once, and merges (FF-37)
 
-- **Several commits at once** (FF-37):
-  - **Pick:** `Ctrl+click` (`Cmd+click` on macOS) adds a commit or takes it out, `Shift+click` and `Shift+↑ ↓` pick a range. A commit's menu has **Add to the selection**. `Esc` or a plain click ends it. Stashes in the list can't be picked.
-  - Picked rows are filled and have an accent bar on the left; the list's header says "3 selected".
-  - **The menu** of a picked commit: cherry-pick all of them; compare two; copy the SHAs. When all of them are on the checked-out branch also revert, squash and drop.
-  - **Order:** cherry-picks go from the oldest to the newest, reverts the other way round.
-  - **Squash** and **Drop** open the interactive rebase plan with the commits prepared. It shows what will happen, and nothing happens before **Start rebase**. Squashed commits move next to the oldest of them.
+- **Pick:** `Ctrl+click` (`Cmd+click` on macOS) adds a commit or takes it out, `Shift+click` and `Shift+↑ ↓` pick a range. A commit's menu has **Add to the selection**. `Esc` or a plain click ends it. Stashes in the list can't be picked.
+- Picked rows are filled and have an accent bar on the left; the list's header says "3 selected".
+- **The menu** of a picked commit: cherry-pick all of them; compare two; copy the SHAs. When all of them are on the checked-out branch also revert, squash and drop.
+- **Order:** cherry-picks go from the oldest to the newest, reverts the other way round.
+- **Squash** and **Drop** open the interactive rebase plan with the commits prepared. It shows what will happen, and nothing happens before **Start rebase**. Squashed commits move next to the oldest of them.
 - **Merge commits:** cherry-pick and revert ask which side is meant, and name the last commit of each. With several commits, a merge counts as what it brought in.
 - **Commits that change nothing** (the branch has them already) are skipped, and the notice says how many.
+
+## Undo in the history (FF-72)
+
 - After a merge, rebase, cherry-pick, revert or reset the notice has an **Undo** button; `Ctrl+Z` in the history and the palette do the same. After an undo it says **Redo**.
 - Undo covers the last operation, and only while the branch still is where that operation left it. Uncommitted changes stay; if they are in the way, nothing changes and the notice says what to do.
 - What a hard reset threw away is not a commit and does not come back; the question before it says so.
@@ -352,6 +354,11 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Ref menu:** right-click a branch, remote branch or tag in the sidebar to check it out (a remote branch gets a local tracking branch), merge it, rebase onto it, create a branch from it, rename or delete it, or copy its name.
 - **Double click** a branch in the sidebar, or a commit row carrying a branch, to check it out.
 - **Shortcuts:** `Ctrl+B` creates a branch at the selected commit; `Ctrl+Shift+G` creates a tag.
+- **A new tag** (FF-36) is one dialog: the name, an optional message of several lines, and **Sign it with your GPG or SSH key**.
+  - Without a message it is a lightweight tag; `Enter` in the name is enough. With one it is an annotated tag, and `Ctrl+Enter` creates it. `Tab` goes through the fields.
+  - Signing starts on when Git's `tag.gpgSign` is on, and needs a message. It uses whatever Git is set up with (`gpg.format`). When it fails, the dialog stays open and shows the signing program's reason, not "gpg failed to sign the data".
+  - **Show the message of v1.2.0** in the menu of an annotated tag: its message, who tagged it and when, and what Git says about the signature.
+- **Git never opens an editor from ffwd** (FF-78): nobody would see it, and the operation would never end.
 - **Name prompt:** errors (an invalid or existing name) show in place.
 - **Choice dialog:** says what an operation does before it runs:
   - merge: default, fast-forward only, always a merge commit, or squash;

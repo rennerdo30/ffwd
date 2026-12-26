@@ -57,6 +57,8 @@ mod menu;
 pub use icons::Glyph;
 #[path = "ui_search.rs"]
 mod search_view;
+#[path = "ui_tagdialog.rs"]
+mod tag_dialog;
 use menu::{Dialog, DialogKind, Menu, NameAct, PatchSrc};
 #[path = "ui_hover.rs"]
 mod hover;
@@ -1831,6 +1833,8 @@ impl Ui {
             Msg::RefOp(r, back) => self.on_refop(r, back),
             Msg::ForcePlan { asked, result } => self.on_force_plan(asked, result),
             Msg::InTheWay(op, w) => self.ask_aside(*op, w),
+            Msg::TagsSigned(on) => self.on_tags_signed(on),
+            Msg::TagInfo(name, info) => self.on_tag_info(name, info),
             Msg::StashWaits(id) => self.r.changes.stash_waits = Some(id),
             Msg::SearchBatch { seq, ids, done } => self.on_search_batch(seq, ids, done),
             Msg::InProgress(k) => {
@@ -1931,6 +1935,7 @@ impl Ui {
         self.r.activity_view = false;
         self.r.reflog_view = false;
         self.r.rebase = None;
+        self.clear_commit_picks();
         self.r.search = None;
         self.diff_find = None;
         self.diff_split = false;
@@ -3227,11 +3232,7 @@ impl Ui {
                 field: TextField::default(),
                 checkout: true,
             }),
-            CMD_TAG => self.open_dialog(DialogKind::Name {
-                act: NameAct::CreateTag { at: sha },
-                field: TextField::default(),
-                checkout: false,
-            }),
+            CMD_TAG => self.open_tag_dialog(sha),
             _ => {
                 let mut ids: Vec<Oid> = self.picked_commits().iter().map(|c| c.id).collect();
                 if ids.is_empty() {
@@ -5534,6 +5535,9 @@ mod repaint_tests;
 #[cfg(test)]
 #[path = "ui_rewrite_tests.rs"]
 mod rewrite_tests;
+#[cfg(test)]
+#[path = "ui_tagdialog_tests.rs"]
+mod tag_dialog_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

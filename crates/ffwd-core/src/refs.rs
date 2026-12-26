@@ -24,6 +24,8 @@ pub struct Ref {
     pub ahead: u32,
     pub behind: u32,
     pub is_head: bool,
+    /// A tag with a message of its own.
+    pub annotated: bool,
     /// The target commit's committer time (Unix seconds; 0 when unknown).
     pub time: i64,
 }
@@ -103,6 +105,7 @@ pub fn load(git: &Git) -> Result<Refs, GitError> {
             ahead,
             behind,
             is_head,
+            annotated: kind == RefKind::Tag && !f[2].is_empty(),
             time,
         });
     }
@@ -127,6 +130,7 @@ pub fn load(git: &Git) -> Result<Refs, GitError> {
                         ahead: 0,
                         behind: 0,
                         is_head: false,
+                        annotated: false,
                         time: 0,
                     });
                 }

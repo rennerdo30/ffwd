@@ -26,6 +26,7 @@ pub mod remotes;
 pub mod search;
 pub mod stash;
 pub mod submodules;
+pub mod tags;
 pub mod tools;
 pub mod undo;
 pub mod web;
