@@ -104,6 +104,40 @@ fn a_dialog_says_whether_it_will_conflict() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Every button is inside its dialog, however many there are, in the smallest
+/// window and at the largest scale, also while one of them works.
+#[test]
+fn a_dialogs_buttons_fit() {
+    let mut te = TextEngine::new();
+    let Some(f) = load_fonts(&mut te) else { return };
+    let empty = crate::settings::Settings::parse("");
+    let sinks: SinkFactory = Arc::new(|_| Arc::new(|_| {}));
+    let mut ui = Ui::new(te, f, empty.clone(), empty, None, sinks, 1280, 800, 1.0);
+    let long = format!("Push as {}", "feature/a-name-that-does-not-end/".repeat(6));
+    let sets: [&[&str]; 4] = [
+        &["Merge", "Fast-forward only", "Always a merge commit", "Squash"],
+        &["Mixed", "Soft", "Hard (lose local changes)"],
+        &["A", "B"],
+        &[&long, &long],
+    ];
+    for (w, h, scale) in [(1280, 800, 1.0), (720, 420, 1.0), (1920, 1200, 1.25), (1080, 630, 2.0)] {
+        ui.resize(w, h, scale);
+        for labels in sets {
+            ui.ask_with(labels);
+            for busy in [false, true] {
+                ui.dialog.as_mut().unwrap().busy = busy;
+                let mut px = vec![0u32; w * h];
+                ui.paint(&mut Canvas::new(&mut px, w, h), true);
+                let d = ui.dialog.as_ref().unwrap();
+                assert_eq!(d.hits.len(), labels.len() + 1);
+                assert!(ui.dialog_hits_outside().is_empty(), "{w}x{h} at {scale}: {labels:?} {:?}", d.hits);
+                let overlap = |i: usize| d.hits[i + 1..].iter().any(|b| !b.0.intersect(d.hits[i].0).is_empty());
+                assert!(!(0..d.hits.len()).any(overlap), "{w}x{h} at {scale}: {labels:?} {:?}", d.hits);
+            }
+        }
+    }
+}
+
 /// Confirmed before the answer was there: then it is a question after all.
 #[test]
 fn a_quick_yes_is_asked_when_it_conflicts() {

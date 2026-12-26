@@ -178,6 +178,8 @@ pub fn run(ui: &mut Ui, screen: &str, px: &[u32], paint_ms: f64, check_partial: 
             out_of_bounds_hits.push((name, r));
         }
     }
+    // A dialog clips what it paints: its controls have to be inside, too.
+    out_of_bounds_hits.extend(ui.dialog_hits_outside().into_iter().map(|r| ("dialog", r)));
     for i in 0..hits.len() {
         for j in (i + 1)..hits.len() {
             let area = hits[i].1.intersect(hits[j].1).area();
