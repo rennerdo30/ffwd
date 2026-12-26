@@ -1150,6 +1150,7 @@ impl Ui {
         }
         if !self.r.side_multi.is_empty() {
             self.r.side_multi.clear();
+            self.drop_pick_notice();
             self.damage.rects.push(self.lay.side);
         }
         // The chevron toggles; elsewhere the item activates (folders toggle too).
@@ -1187,7 +1188,9 @@ impl Ui {
         self.r.side_sel = it.key.clone();
         let n = self.r.side_multi.len();
         if n > 1 {
-            self.set_notice(format!("{n} selected: right-click one of them for push, delete or drop"));
+            self.set_pick_notice(n.to_string(), "for push, delete or drop");
+        } else {
+            self.drop_pick_notice();
         }
         self.damage.rects.push(self.lay.side);
     }
@@ -1246,6 +1249,7 @@ impl Ui {
             Key::Enter | Key::Char(' ') => self.side_activate(cur),
             Key::Esc if !self.r.side_multi.is_empty() => {
                 self.r.side_multi.clear();
+                self.drop_pick_notice();
                 self.damage.rects.push(self.lay.side);
             }
             Key::Right => {

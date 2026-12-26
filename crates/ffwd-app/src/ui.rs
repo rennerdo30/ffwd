@@ -27,6 +27,8 @@ mod activity_view;
 mod agents_view;
 #[path = "ui_changes.rs"]
 mod changes_view;
+#[path = "ui_commitpick.rs"]
+mod commit_pick;
 #[path = "ui_conflict.rs"]
 mod conflict_view;
 #[path = "ui_difffind.rs"]
@@ -126,8 +128,8 @@ pub enum Focus {
 pub enum Key {
     Up,
     Down,
-    /// Shift+Up and Shift+Down: pick several files in Local Changes, the
-    /// same as Up and Down everywhere else.
+    /// Shift+Up and Shift+Down: pick several files in Local Changes or
+    /// several commits, the same as Up and Down everywhere else.
     ShiftUp,
     ShiftDown,
     PageUp,
@@ -346,8 +348,8 @@ const CMD_ACTIONS: &str = "Commit actions…";
 const CMD_SEARCH: &str = "Search commits…";
 const CMD_BRANCH: &str = "Create branch here";
 const CMD_TAG: &str = "Create tag here";
-const CMD_PICK: &str = "Cherry-pick this commit";
-const CMD_REVERT: &str = "Revert this commit";
+const CMD_PICK: &str = "Cherry-pick the selected commits";
+const CMD_REVERT: &str = "Revert the selected commits";
 const CMD_STASH: &str = "Stash changes";
 const CMD_PATCH_UNSTAGED: &str = "Copy unstaged changes as patch";
 const CMD_PATCH_STAGED: &str = "Copy staged changes as patch";
@@ -451,6 +453,10 @@ pub struct RepoState {
     pub log_ms: f64,
     pub first_batch_ms: Option<f64>,
     pub sel: usize,
+    /// Several commits picked (ui_commitpick.rs): none, or at least 2.
+    pub multi: HashSet<Oid>,
+    /// The commit a Shift+click range starts at.
+    pub(super) pick_from: Option<Oid>,
     pub top: usize,
     seq: u64,
     pub details: Option<Box<Details>>,
@@ -725,6 +731,8 @@ pub struct Ui {
     last_click: Option<(std::time::Instant, i32, i32)>,
     /// Ctrl (Cmd on macOS) and Shift held at the last click.
     pub click_mods: (bool, bool),
+    /// The notice says how many are picked.
+    pick_notice: bool,
     cursor: Cursor,
     pointer_at: Option<(i32, i32)>,
     pub damage: Damage,
@@ -935,6 +943,7 @@ impl Ui {
             double: false,
             last_click: None,
             click_mods: (false, false),
+            pick_notice: false,
             cursor: Cursor::Default,
             pointer_at: None,
             damage: Damage { full: true, ..Default::default() },
@@ -1671,6 +1680,9 @@ impl Ui {
                 }
                 self.damage.rects.extend([self.lay.status, self.lay.scrollbar, self.lay.list_head]);
                 self.damage_commit_count();
+                if done {
+                    self.prune_commit_picks();
+                }
                 if self.r.reflog_view {
                     // Which entries are "lost" depends on the commits loaded.
                     let r = self.reflog_area();
@@ -1963,7 +1975,7 @@ impl Ui {
 
     /// Demo / snapshot helper: opens an in-memory interactive rebase plan.
     pub fn demo_open_rebase(&mut self, base: Option<String>, steps: Vec<ffwd_core::rebase::Step>) {
-        self.r.rebase = Some(rebase_view::RebaseState::Loading);
+        self.r.rebase = Some(rebase_view::RebaseState::Loading(None));
         self.on_rebase_plan(Ok((base, steps)));
         self.snapshot_rebase_demo();
     }
@@ -2027,7 +2039,22 @@ impl Ui {
     fn set_notice(&mut self, n: String) {
         self.notice = Some(n);
         self.notice_act = None;
+        self.pick_notice = false;
         self.damage.rects.push(self.lay.status);
+    }
+
+    /// Several files, commits or refs are picked: say so, and what to do.
+    pub(super) fn set_pick_notice(&mut self, n: String, what_for: &str) {
+        self.set_notice(format!("{n} selected: right-click one of them {what_for}"));
+        self.pick_notice = true;
+    }
+
+    /// They no longer are: the notice must not claim it.
+    pub(super) fn drop_pick_notice(&mut self) {
+        if std::mem::take(&mut self.pick_notice) {
+            self.notice = None;
+            self.damage.rects.push(self.lay.status);
+        }
     }
 
     /// A notice with a button for what it offers.
@@ -2113,7 +2140,14 @@ impl Ui {
         self.damage.rows.extend(self.r.top..end);
     }
 
+    /// Selects one commit; several picked ones no longer are.
     pub fn select(&mut self, row: usize) {
+        self.clear_commit_picks();
+        self.show_commit(row);
+    }
+
+    /// Moves the cursor to a commit and shows it.
+    pub(super) fn show_commit(&mut self, row: usize) {
         if self.r.commits.is_empty() {
             return;
         }
@@ -2239,8 +2273,8 @@ impl Ui {
 
     pub fn key(&mut self, k: Key) {
         let k = match k {
-            Key::ShiftUp if !self.files_have_keys() => Key::Up,
-            Key::ShiftDown if !self.files_have_keys() => Key::Down,
+            Key::ShiftUp if !self.files_have_keys() && !self.commits_have_keys() => Key::Up,
+            Key::ShiftDown if !self.files_have_keys() && !self.commits_have_keys() => Key::Down,
             k => k,
         };
         if self.dialog.is_some() {
@@ -2387,6 +2421,8 @@ impl Ui {
             (_, Key::BackTab) => self.cycle_focus(-1),
             (Focus::List, Key::Up) | (Focus::List, Key::Char('k')) => self.select(self.r.sel.saturating_sub(1)),
             (Focus::List, Key::Down) | (Focus::List, Key::Char('j')) => self.select(self.r.sel + 1),
+            (Focus::List, Key::ShiftUp) => self.pick_commit(self.r.sel.saturating_sub(1), true),
+            (Focus::List, Key::ShiftDown) => self.pick_commit(self.r.sel + 1, true),
             (Focus::List, Key::PageUp) => self.select(self.r.sel.saturating_sub(page)),
             (Focus::List, Key::PageDown) => self.select(self.r.sel + page),
             (Focus::List, Key::Home) => self.select(0),
@@ -2395,6 +2431,7 @@ impl Ui {
             // Space: the large view of the selected commit, and back.
             (Focus::List | Focus::Files | Focus::Diff, Key::Char(' ')) => self.toggle_diff_max(),
             (_, Key::Esc) if self.diff_max => self.toggle_diff_max(),
+            (Focus::List, Key::Esc) if !self.r.multi.is_empty() => self.clear_commit_picks(),
             (Focus::Files, Key::Up) | (Focus::Files, Key::Char('k')) => {
                 self.select_file(self.r.sel_file.saturating_sub(1))
             }
@@ -2710,6 +2747,10 @@ impl Ui {
                 if self.focus != Focus::List {
                     self.focus = Focus::List;
                     self.damage.rects.extend([self.lay.details, self.lay.side]);
+                }
+                let (ctrl, shift) = std::mem::take(&mut self.click_mods);
+                if ctrl || shift {
+                    return self.pick_commit(row, shift);
                 }
                 let again = self.double && row == self.r.sel;
                 self.select(row);
@@ -3191,8 +3232,17 @@ impl Ui {
                 field: TextField::default(),
                 checkout: false,
             }),
-            CMD_PICK => self.run_refop(crate::work::RefOp::CherryPick(sha)),
-            _ => self.run_refop(crate::work::RefOp::Revert(sha)),
+            _ => {
+                let mut ids: Vec<Oid> = self.picked_commits().iter().map(|c| c.id).collect();
+                if ids.is_empty() {
+                    ids.push(self.r.commits[self.r.sel].id);
+                }
+                match self.replay_act(&ids, c == CMD_REVERT) {
+                    menu::MenuAct::Run(op) => self.run_refop(op),
+                    menu::MenuAct::Ask(a) => self.open_dialog(DialogKind::Ask(*a)),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -4178,6 +4228,12 @@ impl Ui {
             self.glyph(cv, Glyph::Search, fr.x as f32 + self.pf(11.0), cy, self.pf(5.4), fc);
             self.te.draw(cv, ui, self.pf(11.0), fr.x as f32 + self.pf(21.0), base, fl, fc, fw);
             self.head_find_rect = fr;
+            let picked = self.r.multi.len();
+            if picked > 0 {
+                let t = format!("{picked} selected");
+                let x = fr.right() as f32 + self.pf(10.0);
+                self.te.draw(cv, self.f.semi, self.pf(11.0), x, base, &t, ACCENT_FG(), self.pf(120.0));
+            }
         }
         let body = Rect::new(l.x, self.lay.list_body.y, l.w - self.lay.scrollbar.w, self.lay.list_body.h);
         if !clip.intersect(body).is_empty() {
@@ -4223,8 +4279,11 @@ impl Ui {
     fn paint_row(&mut self, cv: &mut Canvas, row: usize, r: Rect, cols: &Columns, ui: FontId) {
         let &Columns { text_x, author_x, date_x, sha_x, .. } = cols;
         let selected = row == self.r.sel;
+        let picked = !self.r.multi.is_empty() && self.r.commits.get(row).is_some_and(|c| self.r.multi.contains(&c.id));
         let bg = if selected {
             if self.focus == Focus::List { BG_SELECT() } else { BG_SELECT_DIM() }
+        } else if picked {
+            BG_SELECT_DIM()
         } else if self.is_hot(Hot::Row(row)) {
             BG_HOVER()
         } else {
@@ -4238,6 +4297,10 @@ impl Ui {
                 cv.fill_round(Rect::new(text_x as i32, y, self.px(240.0), self.px(8.0)), self.pf(4.0), BG_HOVER());
             }
             return;
+        }
+        if picked {
+            // An accent bar on the left edge, as in the sidebar.
+            cv.fill(Rect::new(r.x, r.y + self.px(3.0), self.px(3.0).max(2), r.h - self.px(6.0)), ACCENT());
         }
         self.paint_graph(cv, row, r, bg);
         let c = &self.r.commits[row];
@@ -5453,6 +5516,9 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
 #[cfg(test)]
 #[path = "ui_aside_tests.rs"]
 mod aside_tests;
+#[cfg(test)]
+#[path = "ui_commitpick_tests.rs"]
+mod commit_pick_tests;
 #[cfg(test)]
 #[path = "ui_discard_tests.rs"]
 mod discard_tests;
@@ -10473,7 +10539,7 @@ pub(crate) mod tests {
                 u.open_dialog(DialogKind::Ask(menu::Ask {
                     title: "Reset main?".into(),
                     text: "Text".into(),
-                    choices: vec![("Mixed".into(), crate::work::RefOp::Revert("x".into()), false)],
+                    choices: vec![("Mixed".into(), crate::work::RefOp::Revert(vec!["x".into()], None), false)],
                 }))
             }),
             ("close the dialog", |u| u.key(Key::Esc)),

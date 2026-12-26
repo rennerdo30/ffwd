@@ -116,6 +116,7 @@ impl Ui {
     pub fn clear_picks(&mut self) {
         self.r.changes.multi.clear();
         self.r.changes.pick_from = None;
+        self.drop_pick_notice();
         self.changes_dirty();
     }
 
@@ -124,8 +125,11 @@ impl Ui {
         self.show_change(side, to);
         let n = self.r.changes.multi.len();
         if n > 1 {
-            let act = if side == Side::Unstaged { "stage, discard or stash" } else { "unstage or stash" };
-            self.set_notice(format!("{n} files selected: right-click one of them to {act} them"));
+            let act =
+                if side == Side::Unstaged { "to stage, discard or stash them" } else { "to unstage or stash them" };
+            self.set_pick_notice(format!("{n} files"), act);
+        } else {
+            self.drop_pick_notice();
         }
     }
 
@@ -156,13 +160,16 @@ impl Ui {
         }
         if c.side != was {
             c.multi.clear();
-            return;
+            return self.drop_pick_notice();
         }
         let there: std::collections::HashSet<&str> =
             c.status.iter().flat_map(|s| &s.entries).filter(|e| in_side(e, was)).map(|e| &*e.path).collect();
         c.multi.retain(|p| there.contains(p.as_str()));
         if !c.multi.is_empty() {
             self.r.changes.sel = self.settle_picks();
+        }
+        if self.r.changes.multi.is_empty() {
+            self.drop_pick_notice();
         }
     }
 

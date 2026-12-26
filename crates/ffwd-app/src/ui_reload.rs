@@ -117,6 +117,9 @@ impl Ui {
         self.damage_commit_count();
         if done || self.covers(&x) {
             self.show_reread(x);
+            if done {
+                self.prune_commit_picks();
+            }
         } else {
             self.r.reread = Some(x);
         }

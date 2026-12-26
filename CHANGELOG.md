@@ -3,6 +3,10 @@
 ## Unreleased
 
 - **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
+- **Several commits at once** in the history: pick them with `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or the right-click menu, then cherry-pick, revert, squash or drop them. Squash and drop open the interactive rebase with everything prepared.
+- **Cherry-pick and revert merge commits:** ffwd asks which side is meant. Commits that the branch has already are skipped instead of stopping halfway.
+- **Fix, rewording a commit deleted its description** in the interactive rebase: only the subject was kept. A single click on the commit's action was enough. If it happened to you: the old branch tip is under `refs/ffwd/backup/`.
+- **Fix, rewording after a conflict:** continuing the rebase failed with "could not read log file".
 - **Stash only some files:** **Stash this file…** or **Stash n files…** in the right-click menu. The stash holds exactly these files, and everything else stays, also what is staged.
 - **Changes in the way of a checkout or pull:** ffwd names the files and offers to stash the changes, go ahead and put them back, staged ones as staged. Also for merge, rebase, cherry-pick and revert. Before, it only said that it failed.
 - **The window no longer goes blank after an operation:** the history, branches, details and diff stay until the new ones are read, the list stays where you were reading, and an open search or the reflog stays too. Before, every checkout, commit or pull showed an empty window that said "detached" and "No commits" for a moment.

@@ -5,7 +5,7 @@
 //! on a worker; nothing changes until the user starts it.
 
 use super::*;
-use ffwd_core::rebase::{Action, Step};
+use ffwd_core::rebase::{Action, Step, Together};
 
 pub struct Plan {
     /// The commit the plan rebases onto (`None`: from the root).
@@ -30,9 +30,9 @@ pub enum RHit {
     Cancel,
 }
 
-/// Loading, or the plan.
+/// Loading (and what to prepare in the plan), or the plan.
 pub enum RebaseState {
-    Loading,
+    Loading(Option<(Vec<String>, Together)>),
     Ready(Box<Plan>),
 }
 
@@ -75,12 +75,26 @@ impl Ui {
 
     /// Opens the plan for the commits from `from` up to HEAD.
     pub(super) fn open_rebase(&mut self, from: String) {
+        self.open_rebase_with(from, None);
+    }
+
+    /// Opens the plan with `ids` (oldest first) squashed into one or dropped:
+    /// it shows what will happen, and can still be changed.
+    pub(super) fn open_rebase_together(&mut self, ids: Vec<Oid>, what: Together) {
+        let shas: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+        if let Some(oldest) = shas.first().cloned() {
+            self.drop_pick_notice();
+            self.open_rebase_with(oldest, Some((shas, what)));
+        }
+    }
+
+    fn open_rebase_with(&mut self, from: String, then: Option<(Vec<String>, Together)>) {
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         if self.r.refs.head_branch.is_none() {
             return self.set_notice("Check out a branch first: an interactive rebase rewrites a branch.".into());
         }
         let sink = (self.sinks)(t.id);
-        self.r.rebase = Some(RebaseState::Loading);
+        self.r.rebase = Some(RebaseState::Loading(then));
         self.damage.full = true;
         crate::work::spawn("rebase-plan", &sink, move |sink| {
             sink(Msg::RebasePlan(ffwd_core::rebase::plan(&g, &from).map_err(|e| e.to_string())));
@@ -112,19 +126,31 @@ impl Ui {
     }
 
     pub(super) fn on_rebase_plan(&mut self, r: Result<(Option<String>, Vec<Step>), String>) {
-        if self.r.rebase.is_none() {
-            return;
-        }
+        let then = match &mut self.r.rebase {
+            None => return,
+            Some(RebaseState::Loading(then)) => then.take(),
+            Some(RebaseState::Ready(_)) => None,
+        };
+        let r = r.and_then(|(base, steps)| match then {
+            Some((shas, what)) => ffwd_core::rebase::prepare(steps, &shas, what).map(|s| (base, s)),
+            None => Ok((base, steps)),
+        });
         match r {
             Ok((base, steps)) if !steps.is_empty() => {
+                // The cursor starts at what was prepared: the commit the
+                // others fold into, or the newest dropped one.
+                let folds = steps.iter().position(|s| s.action == Action::Squash).map(|i| i.saturating_sub(1));
+                let at = folds.or(steps.iter().rposition(|s| s.action == Action::Drop));
+                let sel = at.map_or(0, |i| steps.len() - 1 - i);
                 self.r.rebase = Some(RebaseState::Ready(Box::new(Plan {
                     base,
                     steps,
-                    sel: 0,
+                    sel,
                     top: 0,
                     editing: None,
                     hits: Vec::new(),
                 })));
+                self.show_plan_row();
             }
             Ok(_) => {
                 self.r.rebase = None;
@@ -226,7 +252,13 @@ impl Ui {
             }
             _ => {}
         }
-        // Keep the selection on screen.
+        self.show_plan_row();
+        let r = self.rebase_area();
+        self.damage.rects.push(r);
+    }
+
+    /// Keeps the selected row of the plan on screen.
+    fn show_plan_row(&mut self) {
         let fit = ((self.rebase_area().h - self.px(130.0)) / self.px(36.0).max(1)).max(1) as usize;
         if let Some(p) = self.plan_mut() {
             if p.sel < p.top {
@@ -235,8 +267,6 @@ impl Ui {
                 p.top = p.sel + 1 - fit;
             }
         }
-        let r = self.rebase_area();
-        self.damage.rects.push(r);
     }
 
     pub(super) fn rebase_click(&mut self, x: i32, y: i32) {

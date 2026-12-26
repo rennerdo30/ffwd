@@ -138,7 +138,7 @@ Undo (Ctrl+Z) brings them back."
     // Esc and a plain click both end it.
     l.ui.key(Key::Ctrl('a'));
     l.ui.key(Key::Esc);
-    assert!(picked(&l).is_empty() && l.ui.r.changes_view);
+    assert!(picked(&l).is_empty() && l.ui.r.changes_view && l.ui.notice.is_none());
     l.ui.key(Key::Ctrl('a'));
     click(&mut l, Side::Unstaged, 1, false, false);
     assert!(picked(&l).is_empty());

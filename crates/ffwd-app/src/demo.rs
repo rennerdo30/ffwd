@@ -23,6 +23,7 @@ use ffwd_core::{Commit, Oid};
 /// Every built-in screen rendered by `--snapshot-ui`.
 pub const SCREENS: &[&str] = &[
     "history",
+    "history-several",
     "changes",
     "changes-picked",
     "changes-several",
@@ -482,6 +483,11 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         "history" => Ok(false),
         "diff-split" => {
             ui.diff_split = true;
+            Ok(false)
+        }
+        // Three commits picked, with the menu for them.
+        "history-several" => {
+            ui.demo_pick_commits(&[2, 4, 5]);
             Ok(false)
         }
         "changes" => {

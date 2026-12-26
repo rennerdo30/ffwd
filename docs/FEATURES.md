@@ -96,10 +96,10 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Rebase | **Built** | Backup ref first |
 | Merge or rebase by drag and drop on the sidebar | M2 | |
 | Conflict prediction before merge, cherry-pick, revert, apply patch | M2 | `git merge-tree` on a worker |
-| Interactive rebase: dialog, quick actions, multi-select, amend during rebase, `--update-refs` | Partial | Plan view with pick, reword, squash, fixup, drop and reordering; no editor ever opens; backup ref; autostash. Multi-select, edit stops and `--update-refs` come later |
+| Interactive rebase: dialog, quick actions, multi-select, amend during rebase, `--update-refs` | Partial | Plan view with pick, reword, squash, fixup, drop and reordering; no editor ever opens; backup ref; autostash. Rewording keeps the description. Edit stops and `--update-refs` come later |
 | Reorder and squash by drag and drop in the commit list | M2 | |
-| Squash, drop, cherry-pick several commits | M2 | |
-| Cherry-pick and revert, merge commits too | Partial | Single commits are built; merge commits come later |
+| Squash, drop, cherry-pick, revert several commits | **Built** | Pick commits with Ctrl+click, Shift+click, Shift+↑ ↓ or the commit menu. Squash and drop open the prepared plan |
+| Cherry-pick and revert, merge commits too | **Built** | For a merge ffwd asks which side is meant and names both. Commits that change nothing are skipped |
 | Reset soft, mixed, hard | **Built** | Backup ref before every reset |
 | Undo and redo a merge, rebase, cherry-pick, revert or reset | **Built** | The **Undo** button in the notice or `Ctrl+Z` in the history. It refuses when the branch moved on since or uncommitted work would be lost |
 | Revert one file's bad merge resolution | M2 | |

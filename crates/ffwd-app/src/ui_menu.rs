@@ -98,6 +98,10 @@ pub enum MenuAct {
     DiscardHunk(usize),
     /// The lines picked in the diff.
     DiscardLines,
+    /// Pick exactly these commits.
+    PickCommits(Vec<ffwd_core::Oid>),
+    /// Open the rebase plan with these commits squashed or dropped.
+    Together(Vec<ffwd_core::Oid>, ffwd_core::rebase::Together),
     /// Pick exactly these files of the list, or all of them.
     PickFiles(Vec<String>),
     PickAllFiles,
@@ -273,7 +277,7 @@ pub(super) fn sep() -> MenuItem {
 }
 
 impl Ui {
-    fn head_name(&self) -> Option<String> {
+    pub(super) fn head_name(&self) -> Option<String> {
         self.r.refs.head_branch.as_deref().map(str::to_string)
     }
 
@@ -314,8 +318,10 @@ impl Ui {
                 format!("Rebase {h} onto {what}…"),
                 MenuAct::Ask(Box::new(self.rebase_ask(&target, &what, h))),
             ));
-            v.push(item(format!("Cherry-pick {short} into {h}"), MenuAct::Run(RefOp::CherryPick(sha.clone()))));
-            v.push(item(format!("Revert {short}"), MenuAct::Run(RefOp::Revert(sha.clone()))));
+            // A merge has two sides: which one is a question.
+            let dots = if c.parents.len() > 1 { "…" } else { "" };
+            v.push(item(format!("Cherry-pick {short} into {h}{dots}"), self.replay_act(&[c.id], false)));
+            v.push(item(format!("Revert {short}{dots}"), self.replay_act(&[c.id], true)));
             v.push(sep());
             v.push(item(format!("Reset {h} to {short}…"), MenuAct::Ask(Box::new(self.reset_ask(&sha, &short, h)))));
             v.push(item(format!("Interactive rebase {h} from {short}…"), MenuAct::RebaseFrom(sha.clone())));
@@ -885,6 +891,8 @@ impl Ui {
             Some(MenuAct::Compare(a, b)) => self.start_compare(a, b),
             Some(MenuAct::StageToggle(_)) => self.toggle_selected_change(),
             Some(MenuAct::Discard) => self.discard_selected(),
+            Some(MenuAct::PickCommits(v)) => self.pick_commits(v),
+            Some(MenuAct::Together(v, what)) => self.open_rebase_together(v, what),
             Some(MenuAct::PickFiles(v)) => self.pick_files(v),
             Some(MenuAct::PickAllFiles) => self.pick_all_changes(),
             Some(MenuAct::ToggleHunk(h)) => self.toggle_hunk(h),
@@ -944,11 +952,12 @@ impl Ui {
                     .collect();
                 let n = keys.len();
                 self.r.side_multi.extend(keys);
-                self.set_notice(format!("{n} selected: right-click one of them for push, delete or drop"));
+                self.set_pick_notice(n.to_string(), "for push, delete or drop");
                 self.damage.rects.push(self.lay.side);
             }
             Some(MenuAct::SidePickClear) => {
                 self.r.side_multi.clear();
+                self.drop_pick_notice();
                 self.damage.rects.push(self.lay.side);
             }
             Some(MenuAct::Scope(head_only)) => {
@@ -984,7 +993,10 @@ impl Ui {
             }
             Some(MenuAct::Copy(t)) => {
                 crate::platform::set_clipboard(&t);
-                self.set_notice(format!("Copied {t}"));
+                self.set_notice(match t.lines().count() {
+                    0 | 1 => format!("Copied {t}"),
+                    n => format!("Copied {n} lines"),
+                });
             }
             None => {}
         }
@@ -1685,6 +1697,9 @@ impl Ui {
             self.r.side_multi.clear();
             self.damage.rects.push(self.lay.side);
         }
+        if matches!(op, RefOp::CherryPick(..) | RefOp::Revert(..)) {
+            self.clear_commit_picks();
+        }
         let sync = match &op {
             RefOp::Sync(o) => Some((*o, None)),
             RefOp::Aside(inner, a) => match **inner {
@@ -1876,8 +1891,7 @@ impl Ui {
         if history && b.contains(x, y) {
             let row = self.r.top + ((y - b.y) / self.lay.row_h.max(1)) as usize;
             if row < self.r.commits.len() {
-                self.select(row);
-                let items = self.commit_menu(row);
+                let items = self.commit_menu_at(row);
                 return self.open_menu(x, y, items);
             }
         }
@@ -2004,7 +2018,7 @@ impl Ui {
         }
         let row = self.r.sel;
         let y = self.row_rect(row).map_or(self.lay.list_body.y, |r| r.bottom());
-        let items = self.commit_menu(row);
+        let items = if self.r.multi.is_empty() { self.commit_menu(row) } else { self.picked_commits_menu() };
         self.open_menu(self.lay.list_body.x + self.px(120.0), y, items);
     }
 

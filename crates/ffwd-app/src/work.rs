@@ -222,8 +222,10 @@ pub enum RefOp {
     DeleteTag(String),
     Merge(String, ffwd_core::refops::MergeMode),
     Rebase(String),
-    CherryPick(String),
-    Revert(String),
+    /// Commits, oldest first, and the side merges among them are compared
+    /// with (`refops::cherry_pick`).
+    CherryPick(Vec<String>, Option<usize>),
+    Revert(Vec<String>, Option<usize>),
     Reset(String, ffwd_core::refops::ResetMode),
     /// Abort the stopped merge, rebase, cherry-pick or revert.
     Abort(&'static str),
@@ -295,7 +297,6 @@ impl RefOp {
     pub fn doing(&self) -> Option<String> {
         use ffwd_core::ops::Op;
         use ffwd_core::refops::MergeMode;
-        let short = |c: &str| c[..c.len().min(10)].to_string();
         Some(match self {
             RefOp::Checkout(t) | RefOp::CreateBranch(t, _, true) => format!("Checking out {t}"),
             RefOp::PrCheckout(_, n) => format!("Checking out pull request #{n}"),
@@ -303,8 +304,8 @@ impl RefOp {
             RefOp::Merge(_, MergeMode::Squash) => return None,
             RefOp::Merge(w, _) => format!("Merging {w}"),
             RefOp::Rebase(o) => format!("Rebasing onto {o}"),
-            RefOp::CherryPick(c) => format!("Cherry-picking {}", short(c)),
-            RefOp::Revert(c) => format!("Reverting {}", short(c)),
+            RefOp::CherryPick(c, _) => format!("Cherry-picking {}", commits(c)),
+            RefOp::Revert(c, _) => format!("Reverting {}", commits(c)),
             RefOp::Sync(Op::Pull | Op::PullMerge | Op::PullRebase) => "Pulling".into(),
             _ => return None,
         })
@@ -320,8 +321,8 @@ impl RefOp {
             RefOp::Merge(w, _) => (format!("the merge of {w}"), Back::Files),
             RefOp::Rebase(o) => (format!("the rebase onto {o}"), Back::Files),
             RefOp::RebaseInteractive(..) => ("the interactive rebase".into(), Back::Files),
-            RefOp::CherryPick(_) => ("the cherry-pick".into(), Back::Files),
-            RefOp::Revert(_) => ("the revert".into(), Back::Files),
+            RefOp::CherryPick(..) => ("the cherry-pick".into(), Back::Files),
+            RefOp::Revert(..) => ("the revert".into(), Back::Files),
             RefOp::Reset(_, ResetMode::Soft) => ("the reset".into(), Back::Branch),
             RefOp::Reset(_, ResetMode::Mixed) => ("the reset".into(), Back::Index),
             RefOp::Reset(_, ResetMode::Hard) => ("the reset".into(), Back::Files),
@@ -346,8 +347,8 @@ impl RefOp {
             RefOp::DeleteTag(n) => format!("Delete tag {n}"),
             RefOp::Merge(w, _) => format!("Merge {w}"),
             RefOp::Rebase(o) => format!("Rebase onto {o}"),
-            RefOp::CherryPick(c) => format!("Cherry-pick {}", &c[..c.len().min(10)]),
-            RefOp::Revert(c) => format!("Revert {}", &c[..c.len().min(10)]),
+            RefOp::CherryPick(c, _) => format!("Cherry-pick {}", commits(c)),
+            RefOp::Revert(c, _) => format!("Revert {}", commits(c)),
             RefOp::Reset(to, _) => format!("Reset to {}", &to[..to.len().min(10)]),
             RefOp::Abort(k) => format!("Abort the {k}"),
             RefOp::StashSave(..) => "Stash".into(),
@@ -406,8 +407,8 @@ impl RefOp {
             RefOp::PutBack(_) => "Putting the changes back",
             RefOp::Merge(..) => "Merging",
             RefOp::Rebase(_) => "Rebasing",
-            RefOp::CherryPick(_) => "Cherry-picking",
-            RefOp::Revert(_) => "Reverting",
+            RefOp::CherryPick(..) => "Cherry-picking",
+            RefOp::Revert(..) => "Reverting",
             RefOp::Reset(..) => "Resetting",
             RefOp::Abort(_) => "Aborting",
             RefOp::StashSave(..) | RefOp::StashFiles(..) => "Stashing",
@@ -519,8 +520,8 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         RefOp::DeleteTag(n) => r::delete_tag(git, n),
         RefOp::Merge(w, m) => r::merge(git, w, *m),
         RefOp::Rebase(o) => r::rebase(git, o),
-        RefOp::CherryPick(c) => r::cherry_pick(git, c),
-        RefOp::Revert(c) => r::revert(git, c),
+        RefOp::CherryPick(c, side) => r::cherry_pick(git, &refs(c), *side),
+        RefOp::Revert(c, side) => r::revert(git, &refs(c), *side),
         RefOp::Reset(to, m) => r::reset(git, to, *m),
         RefOp::Abort(kind) => ffwd_core::conflict::abort_op(git, kind).map_err(r::OpError::Failed),
         RefOp::StashSave(m, o) => ffwd_core::stash::save(git, m, *o),
@@ -704,6 +705,14 @@ pub fn changes_op(git: Git, op: ChangeOp, sink: &Sink) {
 
 fn refs(v: &[String]) -> Vec<&str> {
     v.iter().map(String::as_str).collect()
+}
+
+/// `1a2b3c4d5e` or `3 commits`.
+fn commits(v: &[String]) -> String {
+    match v {
+        [one] => one[..one.len().min(10)].to_string(),
+        v => format!("{} commits", v.len()),
+    }
 }
 
 fn count(n: usize) -> String {

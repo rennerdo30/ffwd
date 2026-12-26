@@ -893,8 +893,11 @@ impl Ui {
 
     /// Selects one file; several picked ones no longer are.
     pub(super) fn select_change(&mut self, side: Side, i: usize) {
-        self.r.changes.multi.clear();
         self.r.changes.pick_from = None;
+        if !self.r.changes.multi.is_empty() {
+            self.r.changes.multi.clear();
+            self.drop_pick_notice();
+        }
         self.show_change(side, i);
     }
 
