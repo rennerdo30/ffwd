@@ -29,10 +29,14 @@ impl Ui {
             self.focus = Focus::List;
         }
         self.side_select("reflog");
+        self.load_reflog();
+        self.damage.full = true;
+    }
+
+    pub(super) fn load_reflog(&mut self) {
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(t.id);
         crate::work::spawn("reflog", &sink, move |sink| sink(Msg::Reflog(ffwd_core::reflog::read(&g))));
-        self.damage.full = true;
     }
 
     pub(super) fn leave_reflog(&mut self) {
@@ -211,7 +215,7 @@ impl Ui {
                         TEXT_3(),
                         self.pf(70.0),
                     );
-                    let lost = !self.r.by_id.contains_key(&en.id) && self.r.log_done;
+                    let lost = !self.r.by_id.contains_key(&en.id) && self.history_whole();
                     let mut tx = rx + self.pf(172.0);
                     if lost {
                         let lw = self.te.measure(semi, self.pf(10.5), "lost") + self.pf(12.0);

@@ -293,7 +293,8 @@ impl Ui {
             None => calm("changes", "Local Changes", Glyph::Changes, "…"),
         };
         let n = self.r.commits.len();
-        let history = if self.r.log_done { format!("{} commits", fmt::num(n)) } else { format!("{}…", fmt::num(n)) };
+        let history =
+            if self.history_whole() { format!("{} commits", fmt::num(n)) } else { format!("{}…", fmt::num(n)) };
         let activity = match self.activity.unseen_failures {
             0 => calm("activity", "Activity", Glyph::Text, "all fine"),
             f => counted("activity", "Activity", Glyph::Text, format!("{f} failed"), f as usize, DEL(), true),

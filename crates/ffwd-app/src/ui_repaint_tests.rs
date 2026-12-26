@@ -313,6 +313,42 @@ fn inputs_repaint_what_they_change_3() {
     check_inputs(2);
 }
 
+/// Reading the repository again: nothing changes at first, then the new
+/// history takes the old one's place, wherever the list was (FF-76).
+#[test]
+fn a_reload_repaints_what_it_changes() {
+    let mut bad = Vec::new();
+    for (screen, top) in [("history", 0), ("history", 3), ("changes", 0), ("reflog", 0), ("palette", 0), ("rebase", 0)]
+    {
+        let Some(mut ui) = demo_ui("list") else { return };
+        assert_eq!(demo::apply_screen(&mut ui, screen), Ok(false));
+        ui.r.top = top;
+        let mut px = vec![0u32; W * H];
+        ui.paint(&mut Canvas::new(&mut px, W, H), true);
+        let row = ui.row_rect(5).unwrap_or_default();
+        ui.pointer(row.x + 200, row.y + 5);
+        ui.paint(&mut Canvas::new(&mut px, W, H), false);
+        let mut step = |ui: &mut Ui, what: &str| {
+            if let Some(r) = stale(ui, &mut px) {
+                bad.push(format!("{screen} from row {top}: {what} leaves {r}"));
+            }
+        };
+        let old = ui.r.commits.clone();
+        let newest = Commit { parents: vec![old[0].id], ..commit(0xc1, 0xc2) };
+        ui.reload_current();
+        assert_eq!(ui.r.commits.len(), old.len(), "the old history stays");
+        step(&mut ui, "the reload");
+        let id = ui.tabs[ui.cur_tab].id;
+        let batch = std::iter::once(newest).chain(old[..2].iter().cloned()).collect();
+        ui.on_tab_msg(id, Msg::Log { batch, done: false, elapsed_ms: 1.0 });
+        step(&mut ui, "a part of the new history");
+        ui.on_tab_msg(id, Msg::Log { batch: old[2..].to_vec(), done: true, elapsed_ms: 2.0 });
+        assert_eq!(ui.r.commits.len(), old.len() + 1);
+        step(&mut ui, "all of the new history");
+    }
+    assert_none(bad);
+}
+
 /// Picking several files repaints the lists, their headers and the diff.
 #[test]
 fn picking_files_repaints_what_it_changes() {

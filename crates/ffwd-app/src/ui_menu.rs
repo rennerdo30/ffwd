@@ -1643,11 +1643,16 @@ impl Ui {
     /// Loads the open pull requests when a GitHub remote exists (once per
     /// repository load; a reload after fetch loads them again).
     pub(super) fn load_prs(&mut self) {
-        if self.r.prs.is_some() || !ffwd_core::hosting::has_github_remote(&self.r.refs.remotes) {
+        if self.r.prs_asked {
+            return;
+        }
+        if !ffwd_core::hosting::has_github_remote(&self.r.refs.remotes) {
+            self.r.prs = None;
             return;
         }
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
-        self.r.prs = Some(Err("loading".into()));
+        self.r.prs_asked = true;
+        self.r.prs.get_or_insert_with(|| Err("loading".into()));
         let sink = (self.sinks)(t.id);
         crate::work::spawn("pull-requests", &sink, move |sink| {
             sink(Msg::PullRequests(ffwd_core::hosting::pull_requests(&g)));

@@ -5,6 +5,8 @@
 - **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
 - **Stash only some files:** **Stash this file…** or **Stash n files…** in the right-click menu. The stash holds exactly these files, and everything else stays, also what is staged.
 - **Changes in the way of a checkout or pull:** ffwd names the files and offers to stash the changes, go ahead and put them back, staged ones as staged. Also for merge, rebase, cherry-pick and revert. Before, it only said that it failed.
+- **The window no longer goes blank after an operation:** the history, branches, details and diff stay until the new ones are read, the list stays where you were reading, and an open search or the reflog stays too. Before, every checkout, commit or pull showed an empty window that said "detached" and "No commits" for a moment.
+- **Fix, the selected commit after opening a repository** was sometimes the newest one of any branch instead of the one that is checked out.
 - **Fix, a stopped merge or rebase** that was started from the history did not show in the sidebar, and neither did one that was already there when the repository was opened. A pull that stops with conflicts now shows them at once.
 - **Fix, file names with `[ ]`, `*` or `?`:** staging, unstaging or discarding `[id].tsx` also hit files such as `i.tsx` and `d.tsx`, and those had no backup for undo.
 - **Fix, staging many files on Windows:** with a few hundred long paths, **Stage all** failed with "The filename or extension is too long".

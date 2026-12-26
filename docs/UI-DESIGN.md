@@ -119,6 +119,10 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 ## Remotes and sync (FF-39)
 
+- **Reading a repository again** (after an operation, or a change from outside; FF-76) never empties the window:
+  - Branches, status, pull requests and the reflog show their old state until the new one arrives.
+  - The old history stays, and can be used, until the new one covers what the list shows. Then the same commit is selected and the same rows are in view; a list at its top shows the new commits. If the selected commit is gone (amended), the checked-out one is selected.
+  - The commit's details and diff stay as they are, and an open search runs again over the new history.
 - **Changes made outside ffwd** (a commit in a terminal, a checkout, an agent's work) show without a manual reload:
   - **On focus**, and when you switch back to a tab, a worker compares a fingerprint of all refs and HEAD (`refs::state_key`, two read-only Git calls) with the one read when the history loaded. If they differ, history, refs and status reload, and the selected commit stays selected. The working-tree status is read again on every focus.
   - **In the background** (Windows), the repository's `.git` folder is watched. The watcher thread sleeps in the OS until something is written, then waits for 300 ms of quiet. It wakes the window only if HEAD, packed-refs or a folder under `refs/` changed, by file metadata alone, so another tool refreshing the index costs no Git process. Other systems rely on the focus check for now.
