@@ -335,6 +335,16 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Keys:** `↑`/`↓` move; `→`/`←` open and close folders (`←` on a file goes to its folder); `Enter` opens; `Tab` switches between tree and pane; `c`, `b`, `h` (or `1`, `2`, `3`) pick the tab; `[` and `]` go back and forward.
 - **Speed:** the tree, content, blame and history load on workers. Content stops at 4 MB, the tree at 300,000 files, and only visible rows paint.
 
+## Small windows and large text (FF-83)
+
+Everything stays reachable by mouse, down to the smallest window (720 x 420) and with the text at 140 %. A test lays out every demo screen at four sizes and checks each click target.
+
+- **Toolbar:** when it gets tight, the buttons lose their labels first (what runs keeps its own), then a long branch name loses its middle, then the search field shrinks to its icon.
+- **Conflict resolver:** the buttons say less in steps ("Ours · main (o)", "Ours (o)", "Ours"), and the file's name gets a row of its own.
+- **Files:** the tabs lose their keys, and the path keeps both ends.
+- **Settings:** the sections move with the chosen one.
+- **Dialogs:** as wide as their buttons need, which wrap to a second row in a narrow window.
+
 ## Conflicts (FF-42)
 
 - **Banner:** while a merge, rebase, cherry-pick or revert is stopped, an amber banner at the top of Local Changes names it and counts the conflicted files.

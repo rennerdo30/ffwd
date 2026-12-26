@@ -170,6 +170,9 @@ impl Files {
     }
 }
 
+/// Room for an open file's name beside the tabs, before those get shorter.
+const TITLE_MIN: f32 = 150.0;
+
 impl Ui {
     pub(super) fn files_layout(&self) -> FLayout {
         let side = self.lay.side;
@@ -891,21 +894,30 @@ impl Ui {
         let tb = (l.tabs.y as f32 + l.tabs.h as f32 / 2.0 + self.pf(4.5)).round();
         let path = self.r.files.file.as_ref().map(|x| x.1.clone());
         let title = path.clone().unwrap_or_else(|| "Select a file".into());
-        let e = self.te.draw(
-            cv,
-            semi,
-            self.pf(12.5),
-            l.tabs.x as f32 + self.pf(16.0),
-            tb,
-            &title,
-            if path.is_some() { TEXT() } else { TEXT_4() },
-            l.tabs.w as f32 * 0.5,
-        );
-        let mut x = e + self.pf(18.0);
+        // The tabs come first: in a narrow pane they lose their keys, and the
+        // title keeps its ends (the file's name is one).
+        let room = l.tabs.w as f32 - self.pf(16.0 + 18.0) - self.files_steps_w(l.tabs);
+        let tabs_w = |ui: &mut Ui, labels: &[&str; 3]| -> f32 {
+            labels.iter().map(|t| ui.te.measure(semi, ui.pf(11.5), t) + ui.pf(22.0)).sum()
+        };
+        let mut labels = ["Content (c)", "Blame (b)", "History (h)"];
+        let full = tabs_w(self, &labels);
+        if room - full < self.pf(TITLE_MIN) {
+            labels = ["Content", "Blame", "History"];
+        }
+        let most = if path.is_some() { (room - tabs_w(self, &labels)).max(0.0) } else { room };
+        let fs = self.pf(12.5);
+        let title = match path.is_some() && most < self.pf(24.0) {
+            true => String::new(),
+            false => super::fit_middle(&mut self.te, semi, fs, &title, most.min(l.tabs.w as f32 * 0.5)),
+        };
+        let color = if path.is_some() { TEXT() } else { TEXT_4() };
+        let e = self.te.draw(cv, semi, fs, l.tabs.x as f32 + self.pf(16.0), tb, &title, color, most + 2.0);
+        // No room for a name: the tree shows which file it is.
+        let mut x =
+            if path.is_some() && most < self.pf(24.0) { l.tabs.x as f32 + self.pf(6.0) } else { e + self.pf(18.0) };
         if path.is_some() {
-            for (t, label) in
-                [(FTab::Content, "Content (c)"), (FTab::Blame, "Blame (b)"), (FTab::History, "History (h)")]
-            {
+            for (t, label) in [FTab::Content, FTab::Blame, FTab::History].into_iter().zip(labels) {
                 let w = self.te.measure(semi, self.pf(11.5), label) + self.pf(18.0);
                 let r = Rect::new(x as i32, l.tabs.y + self.px(5.0), w as i32, l.tabs.h - self.px(10.0));
                 if self.r.files.tab == t {
