@@ -349,6 +349,44 @@ fn a_reload_repaints_what_it_changes() {
     assert_none(bad);
 }
 
+/// Picking several commits repaints the rows, the list's header and the
+/// details, also when the list scrolls with them.
+#[test]
+fn picking_commits_repaints_what_it_changes() {
+    let mut bad = Vec::new();
+    let Some(mut ui) = demo_ui("list") else { return };
+    let mut px = vec![0u32; W * H];
+    ui.paint(&mut Canvas::new(&mut px, W, H), true);
+    let mut step = |ui: &mut Ui, what: String| {
+        if let Some(r) = stale(ui, &mut px) {
+            bad.push(format!("{what} leaves {r}"));
+        }
+    };
+    let clicks = [(1, false, false), (3, true, false), (5, true, false), (3, true, false), (8, false, true)];
+    for (row, ctrl, shift) in clicks.into_iter().chain([(2, false, true), (4, false, false)]) {
+        let r = ui.row_rect(row).unwrap();
+        ui.click_mods = (ctrl, shift);
+        ui.click(r.x + r.w / 2, r.y + r.h / 2);
+        step(&mut ui, format!("click on {row}, ctrl {ctrl}, shift {shift}"));
+    }
+    let down = std::iter::repeat_n(Key::ShiftDown, 12);
+    for key in down.chain([Key::ShiftUp, Key::Esc, Key::ShiftUp, Key::Up]) {
+        ui.key(key);
+        step(&mut ui, format!("{key:?}"));
+    }
+    ui.wheel(600, 200, 2.0);
+    ui.key(Key::ShiftDown);
+    ui.wheel(600, 200, -1.0);
+    step(&mut ui, "scrolling with commits picked".into());
+    assert!(!ui.r.multi.is_empty());
+    let r = ui.row_rect(ui.r.sel).unwrap_or_default();
+    ui.right_click(r.x + 200, r.y + 5);
+    step(&mut ui, "the menu".into());
+    ui.key(Key::Esc);
+    step(&mut ui, "closing the menu".into());
+    assert_none(bad);
+}
+
 /// Picking several files repaints the lists, their headers and the diff.
 #[test]
 fn picking_files_repaints_what_it_changes() {

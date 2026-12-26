@@ -7,7 +7,7 @@
 //! like the CLI, and Local Changes continues or aborts it.
 
 use crate::git::Git;
-use crate::refops::{OpError, conflicts, run};
+use crate::refops::{OpError, conflicts, in_progress, run};
 
 type R = Result<String, OpError>;
 
@@ -17,7 +17,8 @@ pub const MAX_COMMITS: usize = 500;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Pick,
-    /// Keep the commit with this new message.
+    /// Keep the commit with this new subject and its old description, or,
+    /// when it has several lines, with this whole message.
     Reword(String),
     /// Fold into the commit before it, keeping both messages.
     Squash,
@@ -79,6 +80,63 @@ pub fn plan(git: &Git, from: &str) -> Result<(Option<String>, Vec<Step>), OpErro
     Ok((base, steps))
 }
 
+/// What to do with several commits at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Together {
+    /// Fold them into the oldest of them.
+    Squash,
+    Drop,
+}
+
+/// Prepares a plan that squashes or drops the commits `chosen` (full SHAs).
+/// Squashed ones move next to the oldest of them; the rest keep their order.
+pub fn prepare(steps: Vec<Step>, chosen: &[String], what: Together) -> Result<Vec<Step>, String> {
+    let is_chosen = |s: &Step| chosen.contains(&s.sha);
+    let n = steps.iter().filter(|s| is_chosen(s)).count();
+    if n < chosen.len() {
+        let gone = chosen.len() - n;
+        let are = if gone == 1 { "is" } else { "are" };
+        return Err(format!("{gone} of these commits {are} not on the current branch"));
+    }
+    let Some(first) = steps.iter().position(is_chosen) else { return Ok(steps) };
+    let act = |mut s: Step, a: Action| {
+        s.action = a;
+        s
+    };
+    if what == Together::Drop {
+        let mark = |s: Step| if is_chosen(&s) { act(s, Action::Drop) } else { s };
+        return Ok(steps.into_iter().map(mark).collect());
+    }
+    let (mut group, mut rest): (Vec<Step>, Vec<Step>) = steps.into_iter().partition(is_chosen);
+    let folded: Vec<Step> = group.split_off(1).into_iter().map(|s| act(s, Action::Squash)).collect();
+    // Everything before the oldest chosen one stays before it.
+    let after = rest.split_off(first);
+    Ok([rest, group, folded, after].concat())
+}
+
+/// The whole message for a reworded commit.
+fn message(git: &Git, sha: &str, new: &str) -> Result<String, OpError> {
+    let new = new.trim_end();
+    let old = if new.contains('\n') { String::new() } else { run(git, &["log", "-1", "--format=%b", sha])? };
+    Ok(if old.is_empty() { format!("{new}\n") } else { format!("{new}\n\n{old}\n") })
+}
+
+/// The plan's files, next to Git's own state.
+fn plan_dir(git: &Git) -> Result<std::path::PathBuf, OpError> {
+    let gitdir = run(git, &["rev-parse", "--path-format=absolute", "--git-dir"])?;
+    Ok(std::path::Path::new(&gitdir).join("ffwd-rebase"))
+}
+
+/// Removes the plan's files once the rebase is over. While it is stopped,
+/// Git still needs the messages.
+pub fn tidy(git: &Git) {
+    if in_progress(git) != Some("rebase")
+        && let Ok(dir) = plan_dir(git)
+    {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// Why a plan cannot run, if it cannot.
 pub fn check(steps: &[Step]) -> Option<String> {
     let kept: Vec<&Step> = steps.iter().filter(|s| s.action != Action::Drop).collect();
@@ -107,9 +165,7 @@ pub fn run_plan(git: &Git, base: Option<&str>, steps: &[Step]) -> R {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let backup = format!("refs/ffwd/backup/rebase-i-{secs}");
     run(git, &["update-ref", &backup, "HEAD"])?;
-    // The todo and messages go next to Git's own state, not in the tree.
-    let gitdir = run(git, &["rev-parse", "--path-format=absolute", "--git-dir"])?;
-    let dir = std::path::Path::new(&gitdir).join("ffwd-rebase");
+    let dir = plan_dir(git)?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| OpError::Failed(format!("cannot write the plan: {e}")))?;
     let mut todo = String::new();
@@ -121,7 +177,7 @@ pub fn run_plan(git: &Git, base: Option<&str>, steps: &[Step]) -> R {
         todo.push_str(&format!("{a} {}\n", s.sha));
         if let Action::Reword(m) = &s.action {
             let f = dir.join(format!("msg-{i}.txt"));
-            std::fs::write(&f, m.trim_end().to_string() + "\n")
+            std::fs::write(&f, message(git, &s.sha, m)?)
                 .map_err(|e| OpError::Failed(format!("cannot write the plan: {e}")))?;
             todo.push_str(&format!("exec git commit --amend --allow-empty --only -q -F {}\n", sh_path(&f)));
         }
@@ -141,7 +197,7 @@ pub fn run_plan(git: &Git, base: Option<&str>, steps: &[Step]) -> R {
     let t = std::time::Instant::now();
     let out = cmd.output().map_err(|e| OpError::Failed(format!("could not start git: {e}")))?;
     crate::git::note(&args, out.status.code(), &out.stderr, t);
-    let _ = std::fs::remove_dir_all(&dir);
+    tidy(git);
     if out.status.success() {
         return Ok(format!("Rebased {} commit{}", steps.len(), if steps.len() == 1 { "" } else { "s" }));
     }
@@ -219,6 +275,64 @@ mod tests {
         assert_eq!(subjects(&g), ["four, reworded", "one"]);
         assert!(!dir.join("b").exists() && !dir.join("c").exists(), "the dropped commit's files are gone");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new subject does not cost the description.
+    #[test]
+    fn rewording_keeps_the_description() {
+        let (dir, g) = repo("body");
+        std::fs::write(dir.join("d"), "more").unwrap();
+        g.output(&["commit", "-q", "-am", "five\n\nWhy it was done.\n\n- one\n- two"]).unwrap();
+        let (base, mut steps) = plan(&g, "HEAD").unwrap();
+        steps[0].action = Action::Reword("five, reworded".into());
+        run_plan(&g, base.as_deref(), &steps).unwrap();
+        let m = String::from_utf8(g.output(&["log", "-1", "--format=%B"]).unwrap()).unwrap();
+        assert_eq!(m.trim_end(), "five, reworded\n\nWhy it was done.\n\n- one\n- two");
+        // A message of several lines is the whole message.
+        let (base, mut steps) = plan(&g, "HEAD").unwrap();
+        steps[0].action = Action::Reword("six\n\nAnother reason.".into());
+        run_plan(&g, base.as_deref(), &steps).unwrap();
+        let m = String::from_utf8(g.output(&["log", "-1", "--format=%B"]).unwrap()).unwrap();
+        assert_eq!(m.trim_end(), "six\n\nAnother reason.");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The rebase stops with conflicts, is continued, and still rewords
+    /// what comes after them.
+    #[test]
+    fn rewording_after_a_conflict() {
+        let (dir, g) = repo("late");
+        for (text, m) in [("one\n", "x one"), ("two\n", "x two"), ("three\n", "x three")] {
+            std::fs::write(dir.join("x"), text).unwrap();
+            g.output(&["add", "."]).unwrap();
+            g.output(&["commit", "-q", "-m", m]).unwrap();
+        }
+        let (base, mut steps) = plan(&g, "HEAD~2").unwrap();
+        steps[1].action = Action::Drop;
+        steps[2].action = Action::Reword("x three, reworded".into());
+        let stopped = run_plan(&g, base.as_deref(), &steps);
+        assert!(matches!(stopped, Err(OpError::Conflicts { files: 1, .. })), "{stopped:?}");
+        crate::conflict::save_resolved(&g, "x", "three\n").unwrap();
+        crate::conflict::continue_op(&g, "rebase").unwrap();
+        assert_eq!(subjects(&g)[..2], ["x three, reworded", "x one"]);
+        assert_eq!(crate::refops::in_progress(&g), None);
+        assert!(!dir.join(".git/ffwd-rebase").exists(), "nothing is left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepares_several_at_once() {
+        let steps = |s: &str| -> Vec<Step> {
+            s.split(' ').map(|n| Step { sha: n.into(), subject: n.into(), action: Action::Pick }).collect()
+        };
+        let show = |v: Vec<Step>| v.iter().map(|s| format!("{} {}", s.action.name(), s.sha)).collect::<Vec<_>>();
+        let chosen = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let v = prepare(steps("a b c d e"), &chosen("b e d"), Together::Squash).unwrap();
+        assert_eq!(show(v), ["pick a", "pick b", "squash d", "squash e", "pick c"]);
+        let v = prepare(steps("a b c d e"), &chosen("e a"), Together::Drop).unwrap();
+        assert_eq!(show(v), ["drop a", "pick b", "pick c", "pick d", "drop e"]);
+        let e = prepare(steps("a b"), &chosen("b x"), Together::Squash).unwrap_err();
+        assert_eq!(e, "1 of these commits is not on the current branch");
     }
 
     #[test]

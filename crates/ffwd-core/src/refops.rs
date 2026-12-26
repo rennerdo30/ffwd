@@ -393,18 +393,86 @@ pub fn rebase(git: &Git, onto: &str) -> R {
     }
 }
 
-pub fn cherry_pick(git: &Git, commit: &str) -> R {
-    match run(git, &["cherry-pick", commit]) {
-        Ok(_) => Ok(format!("Cherry-picked {}", short(git, commit))),
-        Err(e) => Err(conflicts(git, "git cherry-pick --abort").unwrap_or(e)),
-    }
+/// The most commits one cherry-pick or revert takes.
+const MAX_REPLAYED: usize = 500;
+
+/// Copies `commits` (oldest first) onto the current branch. `mainline`: the
+/// parent that merge commits among them are compared with (1 = the branch
+/// they were merged into). What the branch has already is skipped.
+pub fn cherry_pick(git: &Git, commits: &[&str], mainline: Option<usize>) -> R {
+    replay(git, "cherry-pick", commits, mainline)
 }
 
-pub fn revert(git: &Git, commit: &str) -> R {
-    match run(git, &["revert", "--no-edit", commit]) {
-        Ok(_) => Ok(format!("Reverted {}", short(git, commit))),
-        Err(e) => Err(conflicts(git, "git revert --abort").unwrap_or(e)),
+/// Undoes `commits` (oldest first), the newest one first, each with a new
+/// commit.
+pub fn revert(git: &Git, commits: &[&str], mainline: Option<usize>) -> R {
+    let newest_first: Vec<&str> = commits.iter().rev().copied().collect();
+    replay(git, "revert", &newest_first, mainline)
+}
+
+fn replay(git: &Git, verb: &'static str, commits: &[&str], mainline: Option<usize>) -> R {
+    if commits.len() > MAX_REPLAYED {
+        return Err(OpError::Failed(format!("More than {MAX_REPLAYED} commits at once: pick fewer")));
     }
+    let what = match commits {
+        [one] => short(git, one),
+        v => format!("{} commits", v.len()),
+    };
+    let parent = mainline.map(|m| m.to_string());
+    let mut args = vec![verb];
+    if verb == "revert" {
+        args.push("--no-edit");
+    }
+    if let Some(p) = &parent {
+        args.extend(["-m", p]);
+    }
+    args.extend(commits);
+    let skipped = match run(git, &args) {
+        Ok(_) => 0,
+        Err(e) => match skip_empty(git, verb)? {
+            0 => {
+                let abort = if verb == "revert" { "git revert --abort" } else { "git cherry-pick --abort" };
+                return Err(conflicts(git, abort).unwrap_or(e));
+            }
+            n => n,
+        },
+    };
+    let done = if verb == "revert" { "Reverted" } else { "Cherry-picked" };
+    Ok(match skipped {
+        0 => format!("{done} {what}"),
+        n if n == commits.len() => format!("Nothing to do: the branch is already like that, without {what}"),
+        1 => format!("{done} {what}; 1 of them changed nothing and was left out"),
+        n => format!("{done} {what}; {n} of them changed nothing and were left out"),
+    })
+}
+
+/// A cherry-pick or revert stops at a commit that changes nothing (any
+/// more). Goes on without it, and returns how many were left out; 0 when
+/// that is not why it stopped.
+pub(crate) fn skip_empty(git: &Git, kind: &str) -> Result<usize, OpError> {
+    let verb = match kind {
+        "cherry-pick" => "cherry-pick",
+        "revert" => "revert",
+        _ => return Ok(0),
+    };
+    let abort = if verb == "revert" { "git revert --abort" } else { "git cherry-pick --abort" };
+    let (mut n, mut last) = (0, Ok(String::new()));
+    while n < MAX_REPLAYED
+        && in_progress(git) == Some(verb)
+        && conflicts(git, "").is_none()
+        && run(git, &["diff-index", "--quiet", "--cached", "HEAD"]).is_ok()
+    {
+        n += 1;
+        last = run(git, &[verb, "--skip"]);
+    }
+    // Still stopped: at conflicts, or because a later commit was refused.
+    if n > 0
+        && in_progress(git).is_some()
+        && let Err(e) = last
+    {
+        return Err(conflicts(git, abort).unwrap_or(e));
+    }
+    Ok(n)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -451,7 +519,13 @@ pub fn in_progress(git: &Git) -> Option<&'static str> {
     } else if d.join("REVERT_HEAD").exists() {
         Some("revert")
     } else {
-        None
+        // Between two of several: the stopped one was committed by hand.
+        let todo = std::fs::read_to_string(d.join("sequencer/todo")).unwrap_or_default();
+        match todo.split_whitespace().next() {
+            Some("pick" | "p") => Some("cherry-pick"),
+            Some("revert") => Some("revert"),
+            _ => None,
+        }
     }
 }
 
@@ -561,15 +635,139 @@ mod tests {
         commit(&dir, &g, "s.txt", "s\n", "side work");
         let side = String::from_utf8(g.output(&["rev-parse", "HEAD"]).unwrap()).unwrap().trim().to_string();
         checkout(&g, "main").unwrap();
-        cherry_pick(&g, &side).unwrap();
+        cherry_pick(&g, &[side.as_str()], None).unwrap();
         assert!(dir.join("s.txt").exists());
-        revert(&g, "HEAD").unwrap();
+        revert(&g, &["HEAD"], None).unwrap();
         assert!(!dir.join("s.txt").exists());
         // Hard reset keeps a backup that brings everything back.
         let before = String::from_utf8(g.output(&["rev-parse", "HEAD"]).unwrap()).unwrap();
         reset(&g, "HEAD~2", ResetMode::Hard).unwrap();
         assert_eq!(kept("reset"), before);
         assert_eq!(in_progress(&g), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn log(g: &Git, n: usize) -> Vec<String> {
+        let out = g.output(&["log", "--format=%s", "-n", &n.to_string()]).unwrap();
+        String::from_utf8(out).unwrap().lines().map(String::from).collect()
+    }
+
+    fn rev(g: &Git, r: &str) -> String {
+        run(g, &["rev-parse", r]).unwrap()
+    }
+
+    /// Several in order, without those the branch has, and back again.
+    #[test]
+    fn several_commits_at_once() {
+        let (dir, g) = repo("several");
+        commit(&dir, &g, "a", "a", "first");
+        create_branch(&g, "topic", "HEAD", true).unwrap();
+        for f in ["b", "c", "d"] {
+            commit(&dir, &g, f, f, &format!("add {f}"));
+        }
+        let ids: Vec<String> = [2, 1, 0].iter().map(|n| rev(&g, &format!("HEAD~{n}"))).collect();
+        let v: Vec<&str> = ids.iter().map(String::as_str).collect();
+        checkout(&g, "main").unwrap();
+        // The second one is already there under another name.
+        commit(&dir, &g, "c", "c", "add c myself");
+        // Changes in other files are not in the way, and stay.
+        std::fs::write(dir.join("a"), "mine").unwrap();
+        let m = cherry_pick(&g, &v, None).unwrap();
+        assert_eq!(m, "Cherry-picked 3 commits; 1 of them changed nothing and was left out");
+        assert_eq!(std::fs::read_to_string(dir.join("a")).unwrap(), "mine");
+        assert_eq!(log(&g, 3), ["add d", "add b", "add c myself"]);
+        assert_eq!(in_progress(&g), None);
+        let m = cherry_pick(&g, &v, None).unwrap();
+        assert!(m.starts_with("Nothing to do"), "{m}");
+        let two = [rev(&g, "HEAD~1"), rev(&g, "HEAD")];
+        assert_eq!(revert(&g, &[&two[0], &two[1]], None).unwrap(), "Reverted 2 commits");
+        assert_eq!(log(&g, 2), ["Revert \"add b\"", "Revert \"add d\""]);
+        assert!(!dir.join("b").exists() && !dir.join("d").exists() && dir.join("c").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stopped halfway through several: the rest is still known after the
+    /// conflict was committed by hand, and continuing goes on with it.
+    #[test]
+    fn several_commits_with_a_conflict() {
+        let (dir, g) = repo("several-stop");
+        commit(&dir, &g, "a", "a", "first");
+        create_branch(&g, "topic", "HEAD", true).unwrap();
+        commit(&dir, &g, "a", "topic", "change a");
+        commit(&dir, &g, "b", "b", "add b");
+        let (one, two) = (rev(&g, "HEAD~1"), rev(&g, "HEAD"));
+        checkout(&g, "main").unwrap();
+        commit(&dir, &g, "a", "main", "my a");
+        let stopped = |g: &Git| cherry_pick(g, &[&one, &two], None);
+        assert!(matches!(stopped(&g), Err(OpError::Conflicts { files: 1, .. })));
+        crate::conflict::save_resolved(&g, "a", "both").unwrap();
+        g.output(&["commit", "-q", "-m", "by hand"]).unwrap();
+        assert_eq!(in_progress(&g), Some("cherry-pick"), "one is still to come");
+        crate::conflict::continue_op(&g, "cherry-pick").unwrap();
+        assert_eq!((log(&g, 2), in_progress(&g)), (vec!["add b".to_string(), "by hand".into()], None));
+        // Resolved to what was there: nothing to commit, on to the next.
+        g.output(&["reset", "-q", "--hard", "HEAD~2"]).unwrap();
+        assert!(matches!(stopped(&g), Err(OpError::Conflicts { files: 1, .. })));
+        crate::conflict::save_resolved(&g, "a", "main").unwrap();
+        let m = crate::conflict::continue_op(&g, "cherry-pick").unwrap();
+        assert_eq!(m, "Continued the cherry-pick, without what was already there");
+        assert_eq!((log(&g, 2), in_progress(&g)), (vec!["add b".to_string(), "my a".into()], None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hook refuses the commit after a skipped one: that is no success.
+    #[test]
+    fn skipping_does_not_hide_a_failure() {
+        let (dir, g) = repo("several-hook");
+        commit(&dir, &g, "a", "a", "first");
+        create_branch(&g, "topic", "HEAD", true).unwrap();
+        commit(&dir, &g, "b", "b", "add b");
+        commit(&dir, &g, "c", "c", "add c");
+        let (one, two) = (rev(&g, "HEAD~1"), rev(&g, "HEAD"));
+        checkout(&g, "main").unwrap();
+        commit(&dir, &g, "b", "b", "add b myself");
+        let hook = dir.join(".git/hooks/prepare-commit-msg");
+        std::fs::create_dir_all(dir.join(".git/hooks")).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho 'not today' >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let r = cherry_pick(&g, &[&one, &two], None);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(in_progress(&g), Some("cherry-pick"));
+        std::fs::remove_file(&hook).unwrap();
+        crate::conflict::continue_op(&g, "cherry-pick").unwrap();
+        assert_eq!((log(&g, 2), in_progress(&g)), (vec!["add c".to_string(), "add b myself".into()], None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_commits_need_a_side() {
+        let (dir, g) = repo("mainline");
+        commit(&dir, &g, "a", "a", "first");
+        create_branch(&g, "topic", "HEAD", true).unwrap();
+        commit(&dir, &g, "t", "t", "topic");
+        checkout(&g, "main").unwrap();
+        commit(&dir, &g, "m", "m", "main");
+        create_branch(&g, "other", "HEAD~1", false).unwrap();
+        merge(&g, "topic", MergeMode::Default).unwrap();
+        let (merged, plain) = (rev(&g, "HEAD"), rev(&g, "HEAD^1"));
+        assert!(cherry_pick(&g, &[&merged], None).is_err());
+        assert_eq!(in_progress(&g), None);
+        checkout(&g, "other").unwrap();
+        // Against the first parent: what the merge brought in.
+        cherry_pick(&g, &[&merged], Some(1)).unwrap();
+        assert!(dir.join("t").exists() && !dir.join("m").exists());
+        // With an ordinary commit among them it goes for that one as well.
+        revert(&g, &["HEAD"], None).unwrap();
+        assert!(!dir.join("t").exists());
+        cherry_pick(&g, &[&plain, &merged], Some(1)).unwrap();
+        assert!(dir.join("t").exists() && dir.join("m").exists());
+        checkout(&g, "main").unwrap();
+        revert(&g, &[&merged], Some(2)).unwrap();
+        assert!(dir.join("t").exists() && !dir.join("m").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

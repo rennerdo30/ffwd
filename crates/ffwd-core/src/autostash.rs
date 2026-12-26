@@ -331,7 +331,7 @@ mod tests {
         write(&dir, "f.txt", "MAIN\n2\n3\n4\n5\n6\n7\n8\n");
         commit(&g, "main");
         write(&dir, "f.txt", "MAIN\n2\n3\n4\n5\n6\n7\nMINE\n");
-        for op in [merge_topic as fn(&Git) -> R, |g| cherry_pick(g, "topic"), |g| rebase(g, "topic")] {
+        for op in [merge_topic as fn(&Git) -> R, |g| cherry_pick(g, &["topic"], None), |g| rebase(g, "topic")] {
             way(op(&g));
             let (r, rest) = go(&g, ASIDE, || op(&g));
             assert!(matches!(r, Err(OpError::Conflicts { files: 1, .. })), "{r:?}");

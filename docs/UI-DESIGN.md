@@ -157,6 +157,14 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 ## Undo in the history (FF-72)
 
+- **Several commits at once** (FF-37):
+  - **Pick:** `Ctrl+click` (`Cmd+click` on macOS) adds a commit or takes it out, `Shift+click` and `Shift+↑ ↓` pick a range. A commit's menu has **Add to the selection**. `Esc` or a plain click ends it. Stashes in the list can't be picked.
+  - Picked rows are filled and have an accent bar on the left; the list's header says "3 selected".
+  - **The menu** of a picked commit: cherry-pick all of them; compare two; copy the SHAs. When all of them are on the checked-out branch also revert, squash and drop.
+  - **Order:** cherry-picks go from the oldest to the newest, reverts the other way round.
+  - **Squash** and **Drop** open the interactive rebase plan with the commits prepared. It shows what will happen, and nothing happens before **Start rebase**. Squashed commits move next to the oldest of them.
+- **Merge commits:** cherry-pick and revert ask which side is meant, and name the last commit of each. With several commits, a merge counts as what it brought in.
+- **Commits that change nothing** (the branch has them already) are skipped, and the notice says how many.
 - After a merge, rebase, cherry-pick, revert or reset the notice has an **Undo** button; `Ctrl+Z` in the history and the palette do the same. After an undo it says **Redo**.
 - Undo covers the last operation, and only while the branch still is where that operation left it. Uncommitted changes stay; if they are in the way, nothing changes and the notice says what to do.
 - What a hard reset threw away is not a commit and does not come back; the question before it says so.
@@ -164,7 +172,7 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 ## Interactive rebase (FF-37)
 
 - **Open:** a commit's menu ("Interactive rebase <branch> from <sha>…"), `Ctrl+Shift+R` on the selected commit, or the palette. The plan holds that commit and everything above it up to HEAD, newest first like the history.
-- **Per commit:** an action pill (click cycles it) or keys `p` pick, `r` reword (edit the message in place, `Enter` keeps it), `s` squash, `f` fixup, `d` drop. Squash and fixup fold into the commit below (older); dropped commits are struck through.
+- **Per commit:** an action pill (click cycles it) or keys `p` pick, `r` reword (edit the subject in place, `Enter` keeps it; the description stays), `s` squash, `f` fixup, `d` drop. Squash and fixup fold into the commit below (older); dropped commits are struck through.
 - **Order:** `Shift+K` / `Shift+J` or the arrows on the selected row.
 - **Run:** `Ctrl+Enter` or **Start rebase**. The footer says why a plan cannot run (for example the oldest kept commit squashing into nothing).
 - **Safety:**
@@ -426,7 +434,7 @@ Every shortcut has a clickable twin (owner, 2026-11-14):
 | `Space` (history) | The large view: the selected commit's details and diff fill the main area (also the diff bar's expand button; `Esc` returns) |
 | `Ctrl+F` | Find bar: search commits; with the diff focused, find in the diff |
 | `Ctrl+B` / `Ctrl+Shift+G` | Create a branch / tag at the selected commit |
-| `Ctrl+A`, `Shift+↑ ↓`, `Ctrl+click`, `Shift+click` | Pick several files in Local Changes |
+| `Ctrl+A`, `Shift+↑ ↓`, `Ctrl+click`, `Shift+click` | Pick several files in Local Changes, or several commits in the history (not `Ctrl+A`) |
 | `Ctrl+A` `Ctrl+C` `Ctrl+V` `Ctrl+X` `Ctrl+Backspace` `← →` `Home End` | Text editing in the palette and settings fields |
 | `Ctrl+W` / `Ctrl+Shift+T` | Close the tab / reopen the last closed one |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+1…9` | Next, previous, n-th tab (9 = last) |

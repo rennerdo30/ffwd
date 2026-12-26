@@ -188,7 +188,12 @@ pub fn continue_op(git: &Git, kind: &str) -> Result<String, String> {
         "revert" => &["revert", "--continue"],
         _ => &["commit", "--no-edit"],
     };
-    run(git, args)?;
+    let done = run(git, args);
+    crate::rebase::tidy(git);
+    if done.is_err() && crate::refops::skip_empty(git, kind).map_err(|e| e.to_string())? > 0 {
+        return Ok(format!("Continued the {kind}, without what was already there"));
+    }
+    done?;
     Ok(format!("Continued the {kind}"))
 }
 
@@ -200,6 +205,7 @@ pub fn abort_op(git: &Git, kind: &str) -> Result<String, String> {
         _ => &["merge", "--abort"],
     };
     run(git, args)?;
+    crate::rebase::tidy(git);
     Ok(format!("Aborted the {kind}; everything is as before it"))
 }
 
