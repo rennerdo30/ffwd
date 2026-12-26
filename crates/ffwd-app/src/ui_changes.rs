@@ -1306,10 +1306,7 @@ impl Ui {
                 self.open_menu(b.x, b.bottom(), items);
                 return true;
             }
-            Some(CHit::PushAfter) => {
-                let on = !self.push_after_commit();
-                self.settings.set_string("commit.push", if on { "true" } else { "false" });
-            }
+            Some(CHit::PushAfter) => self.set_push_after(!self.push_after_commit()),
             Some(CHit::Ai) => self.ai_draft(),
             Some(CHit::AiButton(h)) => self.ai_button(h),
             Some(CHit::StageLines) => self.stage_picked(),
@@ -1534,14 +1531,15 @@ impl Ui {
         let focus = self.r.changes.focus;
         // When the checkboxes, AI and Commit don't fit in one line, the
         // checkboxes get a line of their own above the buttons.
-        let two_rows = {
+        let (two_rows, cramped) = {
             let cb = |ui_: &mut Ui, t: &str| ui_.te.measure(ui, ui_.pf(12.5), t) + ui_.pf(38.0);
             let boxes = cb(self, "Amend") + cb(self, "Skip hooks") + cb(self, "Push") + self.pf(28.0);
             let ai = self.te.measure(semi, self.pf(12.0), "AI") + self.pf(26.0);
             let commit = self.te.measure(semi, self.pf(12.5), "Commit and push")
                 + self.te.measure(ui, self.pf(10.5), "Ctrl ↵")
                 + self.pf(48.0);
-            boxes + ai + commit > (r.w - 2 * pad) as f32
+            let room = (r.w - 2 * pad) as f32;
+            (boxes + ai + commit > room, boxes > room)
         };
         let row2 = if two_rows { self.px(36.0) } else { 0 };
         let chips = if self.has_message_chips() { self.px(CHIPS_ROW) } else { 0 };
@@ -1665,15 +1663,20 @@ impl Ui {
         let hot = self.change_hot(hits.len());
         let ab = self.checkbox(cv, sf.x, cby, "Amend", amend, hot);
         hits.push((ab, CHit::Amend));
-        let hot = self.change_hot(hits.len());
-        let skip = self.r.changes.skip_hooks;
-        let hb = self.checkbox(cv, ab.right() + self.px(4.0), cby, "Skip hooks", skip, hot);
-        hits.push((hb, CHit::SkipHooks));
-        // Push after committing ("commit and push").
-        let hot = self.change_hot(hits.len());
-        let push = self.push_after_commit();
-        let hb = self.checkbox(cv, hb.right() + self.px(4.0), cby, "Push", push, hot);
-        hits.push((hb, CHit::PushAfter));
+        // Skipping the hooks, and pushing after the commit. In a narrow column
+        // only one of them fits: skipping when it is on, since the button
+        // says that it pushes. Both are always in the message's options, too.
+        let (skip, push) = (self.r.changes.skip_hooks, self.push_after_commit());
+        let boxes = [("Skip hooks", skip, CHit::SkipHooks), ("Push", push, CHit::PushAfter)];
+        let mut hb = ab;
+        for (label, on, hit) in boxes {
+            if cramped && (hit == CHit::SkipHooks) != skip {
+                continue;
+            }
+            let hot = self.change_hot(hits.len());
+            hb = self.checkbox(cv, hb.right() + self.px(4.0), cby, label, on, hot);
+            hits.push((hb, hit));
+        }
         // The message's options.
         let hb = Rect::new(hb.right() + self.px(2.0), cby + self.px(3.0), self.px(24.0), self.px(24.0));
         if self.change_hot(hits.len()) {

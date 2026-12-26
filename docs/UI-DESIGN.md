@@ -337,11 +337,12 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 
 ## Small windows and large text (FF-83)
 
-Everything stays reachable by mouse, down to the smallest window (720 x 420) and with the text at 140 %. A test lays out every demo screen at four sizes and checks each click target.
+Everything stays reachable by mouse, down to the smallest window (720 x 420) and with the text at 140 %. A test lays out every demo screen at several sizes, also with the panes dragged narrow, and checks each click target: inside the window, inside its pane, and not under another one. On Windows it does so with a wider font as well, since the fonts of other systems are wider.
 
 - **Toolbar:** when it gets tight, the buttons lose their labels first (what runs keeps its own), then a long branch name loses its middle, then the search field shrinks to its icon.
 - **Conflict resolver:** the buttons say less in steps ("Ours · main (o)", "Ours (o)", "Ours"), and the file's name gets a row of its own.
 - **Files:** the tabs lose their keys, and the path keeps both ends.
+- **Commit box:** in a narrow column one of **Skip hooks** and **Push** shows: skipping when it is on, since the button says that it pushes. Both are always in the **…** menu, too.
 - **Settings:** the sections move with the chosen one.
 - **Dialogs:** as wide as their buttons need, which wrap to a second row in a narrow window.
 

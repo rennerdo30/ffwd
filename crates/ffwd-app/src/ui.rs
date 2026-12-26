@@ -2120,6 +2120,25 @@ impl Ui {
         out
     }
 
+    /// The panes side by side in the open view: a control of one must not run
+    /// into the other, where it could not be clicked (the audit).
+    pub fn audit_panes(&self) -> Vec<Rect> {
+        if self.settings_view.is_some() || self.agent_view.is_some() {
+            return Vec::new();
+        }
+        if self.r.changes_view {
+            let l = self.changes_layout();
+            vec![l.left, l.diff]
+        } else if self.r.files_view {
+            let l = self.files_layout();
+            let right = Rect::new(l.tabs.x, l.tabs.y, l.tabs.w, l.tabs.h + l.pane.h);
+            let left = Rect::new(l.filter.x, l.filter.y, l.filter.w, l.filter.h + l.tree.h);
+            vec![left, right, l.banner]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Snapshots: apply `ui.theme` after changing it.
     pub fn apply_theme_now(&mut self) {
         self.apply_theme();

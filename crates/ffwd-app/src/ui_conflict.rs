@@ -9,6 +9,8 @@ use ffwd_core::conflict::{Block, Choice, Seg};
 
 /// What saves the resolved file, from the longest words to the shortest.
 const SAVE_LABELS: [&str; 3] = ["Save and mark resolved (Enter)", "Save (Enter)", "Save"];
+/// Space inside the buttons for the whole file.
+const FILE_PAD: f32 = 20.0;
 /// Room that a file's name needs beside the buttons.
 const NAME_MIN: f32 = 150.0;
 /// Where a row's text starts: after the OURS and THEIRS tags.
@@ -23,7 +25,33 @@ enum Say {
     Branches,
     /// The sides and the keys.
     Keys,
+    /// The sides, after "1 of 2".
     Least,
+    /// Only the sides.
+    Bare,
+}
+
+impl Say {
+    fn short(self) -> bool {
+        matches!(self, Say::Least | Say::Bare)
+    }
+
+    /// Where a conflict's header starts, and the space after its title.
+    fn edges(self) -> (f32, f32) {
+        match self {
+            Say::Bare => (10.0, 0.0),
+            Say::Least => (12.0, 8.0),
+            _ => (GUTTER, 14.0),
+        }
+    }
+
+    fn title(self, k: usize, n: usize) -> String {
+        match self {
+            Say::Bare => String::new(),
+            Say::Least => format!("{k} of {n}"),
+            _ => format!("Conflict {k} of {n}"),
+        }
+    }
 }
 
 fn picks(b: &Block, say: Say) -> [(String, Choice); 4] {
@@ -33,10 +61,10 @@ fn picks(b: &Block, say: Say) -> [(String, Choice); 4] {
             format!("Theirs · {} (t)", short_label(&b.theirs_label)),
         ),
         Say::Keys => ("Ours (o)".to_string(), "Theirs (t)".to_string()),
-        Say::Least => ("Ours".to_string(), "Theirs".to_string()),
+        Say::Least | Say::Bare => ("Ours".to_string(), "Theirs".to_string()),
     };
     let (both, turned) = match say {
-        Say::Least => ("Both", "Theirs first"),
+        Say::Least | Say::Bare => ("Both", "Theirs first"),
         _ => ("Both (b)", "Both, theirs first"),
     };
     [
@@ -49,7 +77,7 @@ fn picks(b: &Block, say: Say) -> [(String, Choice); 4] {
 
 /// Space inside a button of a conflict.
 fn pick_pad(say: Say) -> f32 {
-    if say == Say::Least { 10.0 } else { 16.0 }
+    if say.short() { 10.0 } else { 16.0 }
 }
 
 pub struct ConflictView {
@@ -510,17 +538,23 @@ impl Ui {
 
     /// The most that a conflict's buttons can say in a pane of this width.
     fn picks_say(&mut self, b: &Block, n: usize, width: f32) -> Say {
+        let semi = self.f.semi;
+        [Say::Branches, Say::Keys, Say::Least]
+            .into_iter()
+            .find(|say| {
+                let title = self.te.measure(semi, self.pf(12.0), &say.title(n, n));
+                title <= self.title_room(b, *say, width)
+            })
+            .unwrap_or(Say::Bare)
+    }
+
+    /// What the buttons of conflict `b` leave for its title.
+    fn title_room(&mut self, b: &Block, say: Say, width: f32) -> f32 {
         let (semi, fs) = (self.f.semi, self.pf(11.5));
-        let title = self.te.measure(semi, self.pf(12.0), &format!("Conflict {n} of {n}"));
-        let room = width - self.pf(GUTTER + 14.0 + 10.0) - title;
-        let fits = |say: &Say| {
-            let need: f32 = picks(b, *say)
-                .iter()
-                .map(|p| self.te.measure(semi, fs, &p.0) + self.pf(pick_pad(*say) + PICK_GAP))
-                .sum();
-            need <= room
-        };
-        [Say::Branches, Say::Keys].into_iter().find(fits).unwrap_or(Say::Least)
+        let button = |p: &(String, Choice)| self.te.measure(semi, fs, &p.0) + self.pf(pick_pad(say) + PICK_GAP);
+        let buttons: f32 = picks(b, say).iter().map(button).sum();
+        let (start, after) = say.edges();
+        width - self.pf(start + after + 4.0) - buttons
     }
 
     /// The conflict view in the diff pane.
@@ -529,15 +563,16 @@ impl Ui {
         cv.fill(r, BG());
         // The buttons as long as they can be. The file's name gets a row of its
         // own when they leave too little room for it.
-        let (save, wide) = [SAVE_LABELS[0], SAVE_LABELS[1], SAVE_LABELS[2]]
-            .into_iter()
-            .map(|save| {
-                let labels = [save, "Take theirs", "Take ours"];
-                let w: f32 = labels.iter().map(|l| self.te.measure(semi, self.pf(11.5), l) + self.pf(26.0)).sum();
-                (save, w + self.pf(24.0) + self.pf(NAME_MIN) <= r.w as f32)
-            })
-            .find(|(_, fits)| *fits)
-            .unwrap_or((SAVE_LABELS[2], false));
+        let mut words = |save: &str| -> f32 {
+            [save, "Take theirs", "Take ours"].iter().map(|l| self.te.measure(semi, self.pf(11.5), l)).sum()
+        };
+        let [longest, shorter, shortest] = SAVE_LABELS.map(|save| (save, words(save)));
+        // Three buttons: the space inside, between them and at the end.
+        let around = |pad: f32| self.pf(3.0 * pad + 2.0 * 6.0 + 10.0);
+        let beside = |w: f32| w + around(FILE_PAD) + self.pf(24.0 + NAME_MIN) <= r.w as f32;
+        let fits = [longest, shorter, shortest].into_iter().find(|(_, w)| beside(*w));
+        let (wide, (save, w)) = (fits.is_some(), fits.unwrap_or(shortest));
+        let pad = if w + around(FILE_PAD) <= r.w as f32 { FILE_PAD } else { FILE_PAD / 2.0 };
         let bar = Rect::new(r.x, r.y, r.w, self.px(if wide { 32.0 } else { 60.0 }));
         cv.fill(Rect::new(bar.x, bar.bottom() - 1, bar.w, 1), BORDER_SOFT());
         let base = (bar.y as f32 + self.pf(16.0 + 4.5)).round();
@@ -564,7 +599,7 @@ impl Ui {
             ("Take theirs", KHit::TakeTheirs, false, true),
             ("Take ours", KHit::TakeOurs, false, true),
         ] {
-            let w = (self.te.measure(semi, self.pf(11.5), label) + self.pf(20.0)) as i32;
+            let w = (self.te.measure(semi, self.pf(11.5), label) + self.pf(pad)) as i32;
             let b = Rect::new(x - w, bar.y + row2 + self.px(4.0), w, self.px(24.0));
             let hot = self.is_hot(Hot::Change(hits.len()));
             let fg = if !enabled {
@@ -582,7 +617,7 @@ impl Ui {
                 fg
             };
             let lb = base + row2 as f32 - self.pf(0.5);
-            self.te.draw(cv, semi, self.pf(11.5), b.x as f32 + self.pf(10.0), lb, label, fg, w as f32);
+            self.te.draw(cv, semi, self.pf(11.5), b.x as f32 + self.pf(pad / 2.0), lb, label, fg, w as f32);
             if enabled {
                 hits.push((b, changes_view::CHit::Conflict(hit)));
             }
@@ -658,16 +693,17 @@ impl Ui {
                         format!("Conflict {} of {n} · editing: Ctrl+Enter keeps, Esc cancels", k + 1)
                     } else if edited {
                         format!("Conflict {} of {n} · edited by hand (e edits again)", k + 1)
-                    } else if say == Say::Least {
-                        format!("{} of {n}", k + 1)
                     } else {
-                        format!("Conflict {} of {n}", k + 1)
+                        say.title(k + 1, n)
                     };
                     let tc = if on { TEXT() } else { TEXT_2() };
-                    let (tx, most) =
-                        if say == Say::Least { (body.x as f32 + self.pf(12.0), 44.0) } else { (tx, 150.0) };
-                    let e = self.te.draw(cv, semi, self.pf(12.0), tx, lb, &t, tc, self.pf(most));
-                    let mut bx = e + self.pf(if say == Say::Least { 8.0 } else { 14.0 });
+                    let (start, after) = say.edges();
+                    let tx = body.x as f32 + self.pf(start);
+                    // Longer words ("edited by hand") take what is left.
+                    let most = self.title_room(b, say, r.w as f32).max(0.0);
+                    let e =
+                        if say == Say::Bare { tx } else { self.te.draw(cv, semi, self.pf(12.0), tx, lb, &t, tc, most) };
+                    let mut bx = e + self.pf(after);
                     let chosen = v.choices[*k];
                     for (label, c) in picks(b, say) {
                         let pad = self.pf(pick_pad(say));

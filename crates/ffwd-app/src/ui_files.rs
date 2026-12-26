@@ -911,6 +911,8 @@ impl Ui {
             true => String::new(),
             false => super::fit_middle(&mut self.te, semi, fs, &title, most.min(l.tabs.w as f32 * 0.5)),
         };
+        // Tighter tabs when they would not fit otherwise.
+        let (pad, gap) = if path.is_some() && most < self.pf(24.0) { (10.0, 2.0) } else { (18.0, 4.0) };
         let color = if path.is_some() { TEXT() } else { TEXT_4() };
         let e = self.te.draw(cv, semi, fs, l.tabs.x as f32 + self.pf(16.0), tb, &title, color, most + 2.0);
         // No room for a name: the tree shows which file it is.
@@ -918,7 +920,7 @@ impl Ui {
             if path.is_some() && most < self.pf(24.0) { l.tabs.x as f32 + self.pf(6.0) } else { e + self.pf(18.0) };
         if path.is_some() {
             for (t, label) in [FTab::Content, FTab::Blame, FTab::History].into_iter().zip(labels) {
-                let w = self.te.measure(semi, self.pf(11.5), label) + self.pf(18.0);
+                let w = self.te.measure(semi, self.pf(11.5), label) + self.pf(pad);
                 let r = Rect::new(x as i32, l.tabs.y + self.px(5.0), w as i32, l.tabs.h - self.px(10.0));
                 if self.r.files.tab == t {
                     cv.fill_round(r, self.pf(6.0), BG_CHOSEN());
@@ -926,9 +928,9 @@ impl Ui {
                     cv.fill_round(r, self.pf(6.0), CONTROL_HOVER());
                 }
                 let c = if self.r.files.tab == t { TEXT() } else { TEXT_3() };
-                self.te.draw(cv, semi, self.pf(11.5), r.x as f32 + self.pf(9.0), tb, label, c, w);
+                self.te.draw(cv, semi, self.pf(11.5), r.x as f32 + self.pf(pad / 2.0), tb, label, c, w);
                 hits.push((r, FHit::Tab(t)));
-                x += w + self.pf(4.0);
+                x += w + self.pf(gap);
             }
         }
         self.paint_files_steps(cv, l.tabs, &mut hits);

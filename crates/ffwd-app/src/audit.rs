@@ -149,13 +149,20 @@ pub fn outside(ui: &Ui) -> Vec<(&'static str, Rect)> {
         let seen = r.intersect(window);
         seen.w < r.w || seen.h == 0
     };
-    let hits = ui.audit_hit_rects().into_iter().filter(|(_, r)| cut(r));
+    let panes = ui.audit_panes();
+    let views = ["changes_hit", "files"];
+    // Under the edge of the pane beside it.
+    let astray = |r: &Rect| !panes.iter().any(|p| p.x <= r.x && r.right() <= p.right() && p.intersect(*r).h > 0);
+    let hits = ui.audit_hit_rects().into_iter().filter(|(what, r)| cut(r) || (views.contains(what) && astray(r)));
     hits.chain(ui.dialog_hits_outside().into_iter().map(|r| ("dialog", r))).collect()
 }
 
+/// A click target: what it is, and where.
+pub type Target = (&'static str, Rect);
+
 /// Click targets that cover a part of each other: which, and how much. A
 /// button inside a row is fine when it comes first: the first one wins.
-pub fn overlaps(ui: &Ui) -> Vec<(&'static str, &'static str, u64)> {
+pub fn overlaps(ui: &Ui) -> Vec<(Target, Target, u64)> {
     let hits = ui.audit_hit_rects();
     let mut out = Vec::new();
     for (i, a) in hits.iter().enumerate() {
@@ -163,7 +170,7 @@ pub fn overlaps(ui: &Ui) -> Vec<(&'static str, &'static str, u64)> {
             let common = a.1.intersect(b.1);
             let area = common.area();
             if area > 4 && common != a.1 {
-                out.push((a.0, b.0, area));
+                out.push((*a, *b, area));
             }
         }
     }
@@ -197,7 +204,8 @@ pub fn run(ui: &mut Ui, screen: &str, px: &[u32], paint_ms: f64, check_partial: 
 
     // Click targets: all inside the window, none on top of another.
     let out_of_bounds_hits = outside(ui);
-    let hit_overlaps = overlaps(ui).into_iter().map(|(a, b, area_px)| OverlapIssue { a, b, area_px }).collect();
+    let hit_overlaps =
+        overlaps(ui).into_iter().map(|(a, b, area_px)| OverlapIssue { a: a.0, b: b.0, area_px }).collect();
 
     // Optional partial-paint parity check (moves selection down 1 row in History).
     let (partial_paint_ok, partial_mismatch_px) = if check_partial && screen == "history" && ui.r.commits.len() > 1 {
