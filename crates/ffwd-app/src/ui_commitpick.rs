@@ -115,7 +115,7 @@ impl Ui {
 
     /// Whether all of these are part of the checked-out branch, as far as
     /// the loaded history tells.
-    fn on_branch(&self, ids: &[Oid]) -> bool {
+    pub(super) fn on_branch(&self, ids: &[Oid]) -> bool {
         let row = |id: &Oid| self.r.by_id.get(id).map(|r| *r as usize);
         let Some(head) = self.r.refs.head else { return false };
         let (Some(from), Some(to)) = (row(&head), ids.iter().filter_map(row).max()) else { return false };
@@ -196,6 +196,10 @@ impl Ui {
         }
         if let [older, newer] = ids[..] {
             v.push(item("Compare the two", MenuAct::Compare(older, Some(newer))));
+            if self.r.refs.bisect.is_none() {
+                let ask = self.bisect_ask(older, newer);
+                v.push(item("Find what broke between the two…", MenuAct::Ask(Box::new(ask))));
+            }
         }
         let shas: Vec<String> = ids.iter().rev().map(|id| id.to_string()).collect();
         v.push(item(format!("Copy {} SHAs", ids.len()), MenuAct::Copy(shas.join("\n"))));

@@ -412,6 +412,10 @@ impl Ui {
 
     /// Is this row dimmed (a search is active and it doesn't match)?
     pub(super) fn row_dimmed(&self, row: usize) -> bool {
+        // A bisect dims what is ruled out.
+        if self.r.commits.get(row).is_some_and(|c| self.ruled_out(&c.id)) {
+            return true;
+        }
         self.search_active()
             && self
                 .r

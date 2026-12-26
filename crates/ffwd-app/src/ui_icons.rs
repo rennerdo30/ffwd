@@ -405,6 +405,13 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             R::TakeSideAll(..) => Glyph::Check,
             R::PushTag(..) | R::PushBranch(..) | R::PushMany(..) | R::PushTo(..) | R::PushEverywhere(..) => Glyph::Push,
             R::FastForward(_) => Glyph::Pull,
+            R::Bisect(crate::work::BisectStep::Mark(v, _)) => match v {
+                ffwd_core::bisect::Verdict::Good => Glyph::Check,
+                ffwd_core::bisect::Verdict::Bad => Glyph::Close,
+                ffwd_core::bisect::Verdict::Skip => Glyph::Ignore,
+            },
+            R::Bisect(crate::work::BisectStep::End) => Glyph::Undo,
+            R::Bisect(_) => Glyph::Search,
             R::ApplyPatch(..) => Glyph::Patch,
             R::SubUpdate(_) => Glyph::Fetch,
             R::SubAdd(..) => Glyph::Plus,

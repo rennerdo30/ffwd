@@ -172,8 +172,10 @@ fn stream_refs(
     // Branches, remotes, tags and HEAD. Not `--all`: tools add
     // private refs (for example refs/t3/*) that are not part of the history
     // the user works with.
-    let all: &[&str] = &["--branches", "--remotes", "--tags", "HEAD"];
-    let refs: &[&str] = if head_only { &["HEAD"] } else { all };
+    // A bisect checks out old versions: the bad one stays in the list.
+    let bisect = "--glob=refs/bisect/*";
+    let all: &[&str] = &["--branches", "--remotes", "--tags", "HEAD", bisect];
+    let refs: &[&str] = if head_only { &["HEAD", bisect] } else { all };
     let mut args = vec!["log"];
     args.extend_from_slice(refs);
     args.extend_from_slice(extra);

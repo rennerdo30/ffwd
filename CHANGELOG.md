@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Conflicts are said before they happen:** the merge and rebase dialogs show whether it will conflict, in which files and at which commit. A cherry-pick or revert that would stop asks first.
+- **Find the commit that broke something** (bisect): choose **Find what broke since this version…** in the menu of a commit that still works, then answer Good or Bad for each version ffwd checks out. The history marks your answers and dims what is ruled out.
+- **Fix, the Merge button was cut off** in the merge dialog.
 - **Compare with the working tree:** in the menu of a commit, a branch or a tag. It shows everything that differs from your files as they are now, new files included, and follows your edits.
 - **Fix, a comparison mixed in the selected commit:** copying a file's patch, opening the diff tool and images used that commit instead of the two that were compared, and so did the author and date in the header.
 - **Fast-forward branches without checking them out**, one from its menu or all of them from the menu of the Branches header.

@@ -44,6 +44,8 @@ pub struct Refs {
     /// `state_key` read just before these refs: a different key later means
     /// the repository moved on outside ffwd. Set by the loader.
     pub key: Option<u64>,
+    /// A bisect that is running (FF-37).
+    pub bisect: Option<Box<crate::bisect::State>>,
     /// Git's common directory (`.git`, shared by all worktrees), to watch.
     pub common_dir: Option<std::path::PathBuf>,
 }
@@ -64,14 +66,19 @@ impl StatusSummary {
 
 pub fn load(git: &Git) -> Result<Refs, GitError> {
     let fmt = "--format=%(refname)%1f%(objectname)%1f%(*objectname)%1f%(HEAD)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(committerdate:unix)%1f%(*committerdate:unix)";
-    let out = git.output(&["for-each-ref", fmt, "refs/heads", "refs/remotes", "refs/tags"])?;
+    let out = git.output(&["for-each-ref", fmt, "refs/heads", "refs/remotes", "refs/tags", "refs/bisect"])?;
     let mut refs = Refs::default();
+    let mut bisecting = false;
     for line in out.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let f: Vec<&[u8]> = line.split(|&b| b == 0x1f).collect();
         if f.len() < 6 {
             continue;
         }
         let full = String::from_utf8_lossy(f[0]);
+        if full.starts_with("refs/bisect/") {
+            bisecting = true;
+            continue;
+        }
         // Annotated tags point at the tag object; %(*objectname) is the commit.
         let Some(target) = Oid::from_hex(if f[2].is_empty() { f[1] } else { f[2] }) else { continue };
         let (kind, name) = if let Some(n) = full.strip_prefix("refs/heads/") {
@@ -135,6 +142,9 @@ pub fn load(git: &Git) -> Result<Refs, GitError> {
             }
         }
     }
+    if bisecting {
+        refs.bisect = crate::bisect::state(git).map(Box::new);
+    }
     refs.remotes = crate::remotes::list(git);
     if git.root.join(".gitmodules").exists() {
         refs.submodules = crate::submodules::list(git);
@@ -152,8 +162,9 @@ pub fn state_key(git: &Git) -> Result<u64, GitError> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     let fmt = "--format=%(objectname) %(HEAD) %(refname)";
-    git.output_limited(&["for-each-ref", fmt, "refs/heads", "refs/remotes", "refs/tags", "refs/stash"], 64 << 20)?
-        .hash(&mut h);
+    let what = ["refs/heads", "refs/remotes", "refs/tags", "refs/stash", "refs/bisect"];
+    let args: Vec<&str> = ["for-each-ref", fmt].into_iter().chain(what).collect();
+    git.output_limited(&args, 64 << 20)?.hash(&mut h);
     // Detached HEAD has no `*` above; an empty repository has no HEAD yet.
     git.output_limited(&["rev-parse", "--verify", "-q", "HEAD"], 4096).unwrap_or_default().hash(&mut h);
     Ok(h.finish())

@@ -43,6 +43,7 @@ pub const SCREENS: &[&str] = &[
     "reflog",
     "rebase",
     "history-compare",
+    "history-bisect",
     "dialog-push",
     // Last: it moves the selection away from the commit with details.
     "history-several",
@@ -130,6 +131,7 @@ pub fn populate(ui: &mut Ui) {
             push_url: None,
         }],
         submodules: Vec::new(),
+        bisect: None,
         key: Some(42),
         common_dir: None,
     };
@@ -522,6 +524,11 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         // A branch against the files on disk.
         "history-compare" => {
             ui.demo_compare();
+            Ok(false)
+        }
+        // Two answers given, the next version to test.
+        "history-bisect" => {
+            ui.demo_bisect(true);
             Ok(false)
         }
         // A branch pushed under another name.

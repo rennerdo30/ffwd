@@ -25,6 +25,8 @@ pub use split_view::Split;
 mod activity_view;
 #[path = "ui_agents.rs"]
 mod agents_view;
+#[path = "ui_bisect.rs"]
+mod bisect_view;
 #[path = "ui_branches.rs"]
 mod branches;
 #[path = "ui_changes.rs"]
@@ -223,6 +225,8 @@ pub struct Layout {
     /// The views as tabs over the content (sidebar style Tabs), else empty.
     pub views: Rect,
     pub list: Rect,
+    /// The strip of a running bisect, above the history (else empty).
+    pub bisect: Rect,
     pub list_head: Rect,
     pub list_body: Rect,
     pub scrollbar: Rect,
@@ -388,6 +392,7 @@ const CMD_SCOPE: &str = "Show only the current branch (or all again)";
 const CMD_ADD_SUBMODULE: &str = "Add submodule…";
 const CMD_ACTIVITY: &str = "Activity log";
 const CMD_REBASE_I: &str = "Interactive rebase from here";
+const CMD_BISECT: &str = "Bisect: find the commit that broke something";
 const CMD_ADD_REMOTE: &str = "Add remote…";
 const CMD_CANCEL_OP: &str = "Cancel the running fetch, pull or push";
 
@@ -422,6 +427,7 @@ const COMMANDS: &[(&str, &str)] = &[
     (CMD_PICK, ""),
     (CMD_REVERT, ""),
     (CMD_REBASE_I, "Ctrl Shift R"),
+    (CMD_BISECT, ""),
     (CMD_STASH, "Ctrl Shift S"),
     (CMD_CO_AUTHOR, ""),
     (CMD_RECENT, ""),
@@ -769,6 +775,7 @@ pub struct Ui {
     /// Branches (repository, branch, upstream) that are pushed to an upstream
     /// of another name: the user said so.
     push_there: HashSet<(PathBuf, String, String)>,
+    bisect_hits: Vec<(Rect, bisect_view::BHit)>,
     /// The last question about conflicts, and whether the picked commits are
     /// being replayed (then the pick ends).
     ahead_seq: u64,
@@ -985,6 +992,7 @@ impl Ui {
             click_mods: (false, false),
             pick_notice: false,
             push_there: HashSet::new(),
+            bisect_hits: Vec::new(),
             ahead_seq: 0,
             replaying: false,
             people: Vec::new(),
@@ -1604,6 +1612,9 @@ impl Ui {
         let row_h = self.px(m.row_h).max(12);
         let sb_w = self.px(12.0);
         let list = Rect::new(list_x, top_h, list_w, list_h);
+        let ask_h = if self.r.refs.bisect.is_some() && !self.diff_max { self.px(bisect_view::STRIP_H) } else { 0 };
+        let bisect = Rect::new(list_x, top_h, list_w, ask_h);
+        let (top_h, list_h) = (top_h + ask_h, list_h - ask_h);
         self.lay = Layout {
             top: Rect::new(0, 0, wi, bar_h),
             tabs: Rect::new(0, bar_h, wi, tabs_h),
@@ -1611,6 +1622,7 @@ impl Ui {
             side: Rect::new(0, side_top, side_w, side_h),
             views: Rect::new(side_w, side_top, (wi - side_w).max(0), views_h),
             list,
+            bisect,
             // No list in the large view: no header either.
             list_head: Rect::new(list_x, top_h, list_w, if self.diff_max { 0 } else { head_h }),
             list_body: Rect::new(list_x, top_h + head_h, list_w - sb_w, (list_h - head_h).max(0)),
@@ -1671,7 +1683,7 @@ impl Ui {
                 self.damage.full = true;
             }
             Msg::Refs(Ok(r)) => {
-                self.r.refs = r;
+                let was = std::mem::replace(&mut self.r.refs, r).bisect;
                 self.watch_git_dir();
                 self.index_chips();
                 self.rebuild_side();
@@ -1684,6 +1696,7 @@ impl Ui {
                 }
                 self.damage.rects.extend([self.lay.side, self.lay.top]);
                 self.damage_visible_rows();
+                self.on_bisect(was);
                 if self.r.rebase.is_some() {
                     // Its title names the branch.
                     let r = self.rebase_area();
@@ -1983,6 +1996,7 @@ impl Ui {
         self.r.files = files_view::Files::default();
         self.clear_commit_picks();
         self.end_demo_compare();
+        self.demo_bisect(false);
         self.r.search = None;
         self.diff_find = None;
         self.diff_split = false;
@@ -2050,6 +2064,7 @@ impl Ui {
                 for &(r, _) in &self.diff_bar_hits {
                     out.push(("diff_bar", r));
                 }
+                out.extend(self.bisect_hits.iter().map(|h| ("bisect", h.0)));
                 if !self.head_find_rect.is_empty() {
                     out.push(("head_find", self.head_find_rect));
                 }
@@ -2760,7 +2775,7 @@ impl Ui {
         if self.notice_btn.contains(x, y) {
             return self.notice_click();
         }
-        if self.compare_click(x, y) {
+        if self.bisect_click(x, y) || self.compare_click(x, y) {
             return;
         }
         if !self.r.changes_view && self.r.search.is_none() && self.head_find_rect.contains(x, y) {
@@ -3373,6 +3388,7 @@ impl Ui {
             }),
             CMD_ACTIVITY => self.enter_activity(),
             CMD_REBASE_I => self.rebase_from_selection(),
+            CMD_BISECT => self.bisect_from_selection(),
             CMD_ADD_REMOTE => self.open_dialog(DialogKind::Name {
                 act: NameAct::AddRemoteUrl,
                 field: TextField::default(),
@@ -4249,6 +4265,7 @@ impl Ui {
         let clip = cv.clip();
         let ui = self.f.ui;
         let cols = self.list_columns();
+        self.paint_bisect(cv);
         let head = self.lay.list_head;
         if !clip.intersect(head).is_empty() && self.r.search.is_some() {
             self.paint_search_head(cv, head);
@@ -4451,6 +4468,11 @@ impl Ui {
         let fs = self.pf(11.0);
         let mut out: Vec<Chip> = Vec::new();
         let mut used = 0.0;
+        if let Some((label, glyph, color)) = self.bisect_mark(id) {
+            let w = self.te.measure(semi, fs, label) + self.pf(25.0);
+            used += w + self.pf(5.0);
+            out.push(Chip { label: label.into(), glyph: Some(glyph), color, head: true, w });
+        }
         for (k, &ri) in refs.iter().enumerate() {
             let rf = &self.r.refs.refs[ri as usize];
             let glyph = match rf.kind {
@@ -4497,7 +4519,7 @@ impl Ui {
         let r = Rect::new(x as i32, mid as i32 - h / 2, k.w as i32, h);
         // Colour names the kind on the icon only; HEAD alone is tinted.
         let (bg, fg, font) =
-            if k.head { (ACCENT_SOFT(), ACCENT_FG(), self.f.semi) } else { (CHIP_BG(), TEXT_2(), self.f.ui) };
+            if k.head { (ACCENT_SOFT(), k.color, self.f.semi) } else { (CHIP_BG(), TEXT_2(), self.f.ui) };
         cv.fill_round(r, self.pf(metrics().radius_sm), bg);
         self.glyph(cv, glyph, x + self.pf(10.0), mid, self.pf(4.4), k.color);
         self.te.draw(cv, font, fs, x + self.pf(18.5), base, &k.label, fg, k.w);
@@ -5576,6 +5598,9 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
 #[cfg(test)]
 #[path = "ui_aside_tests.rs"]
 mod aside_tests;
+#[cfg(test)]
+#[path = "ui_bisect_tests.rs"]
+mod bisect_tests;
 #[cfg(test)]
 #[path = "ui_branches_tests.rs"]
 mod branches_tests;

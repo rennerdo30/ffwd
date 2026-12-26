@@ -409,7 +409,22 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - reset: soft, mixed or hard, with a backup first;
   - delete: with the restore command.
   - Deleting an unmerged branch asks a second time, naming its tip. `Enter` runs the highlighted button; `Esc` cancels.
-- **Conflicts** stop the operation and say how to abort it. The conflict view comes with FF-42.
+  - **As wide as its buttons need** (FF-82). In a window that is too narrow for one row of them, they take two.
+- **Conflicts are said beforehand:**
+  - The merge and the rebase dialog have a line for it: "No conflicts", "No conflicts: main only moves ahead by 3 commits", "Nothing to do", or the files in amber. When several commits are replayed, a second line names the one it stops at.
+  - A cherry-pick or a revert has no dialog. It just runs, unless it would stop: then ffwd asks first, and nothing has changed yet. The same goes for a dialog that was confirmed before the answer was there.
+  - It is a trial merge in memory on a worker, usually done in less than a tenth of a second. Room for the line is there from the start, so nothing jumps. After 150 ms it says that it is checking; after 8 seconds it gives up.
+- **Conflicts that happen** stop the operation and say how to abort it. Local Changes helps to resolve them (FF-42).
+
+## Finding what broke something (FF-37)
+
+- **Start:** **Find what broke since this version…** in the menu of a commit that still works; with two commits picked, **Find what broke between the two…**; or "Bisect" in the palette, from the selected commit.
+- **The strip above the history** asks one thing: "Is this version good?", with **Good**, **Bad** and **Skip**. Beside it are the version and how much is left ("6 suspects, about 3 tests").
+- **In the list** the answers are marked on their commits (green, red, grey), the version to test says "testing" and is selected, and commits that are ruled out step back. The bad version is in the list even when it shows the current branch only.
+- **Any commit** can be marked from its menu, also one that was marked before.
+- **Found:** the commit is selected, so its details and diff are there at once. **End** goes back to the branch where it started. Ending it earlier asks, since the answers are forgotten.
+- **Changes in the way** of the next version are the usual question (stash them or not). The answer that was given counts either way.
+- It is Git's own bisect: one that a terminal started shows up here, and the other way round, also with other words for good and bad.
 
 ## Settings
 

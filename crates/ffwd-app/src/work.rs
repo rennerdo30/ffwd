@@ -312,10 +312,25 @@ pub enum RefOp {
     ForcePush(Box<ffwd_core::force::Plan>),
     /// Take a history operation back, or redo it (FF-72).
     UndoHistory(Box<Point>),
+    /// A step of a bisect (FF-37).
+    Bisect(BisectStep),
     /// One of these with the uncommitted changes stashed meanwhile (FF-38).
     Aside(Box<RefOp>, Aside),
     /// Put the changes back that wait in the stash with this commit.
     PutBack(String),
+}
+
+/// What a step of a bisect does.
+#[derive(Clone, Debug)]
+pub enum BisectStep {
+    Start {
+        bad: String,
+        good: String,
+    },
+    /// The answer for this commit.
+    Mark(ffwd_core::bisect::Verdict, String),
+    Next,
+    End,
 }
 
 impl RefOp {
@@ -334,6 +349,9 @@ impl RefOp {
             RefOp::CherryPick(c, _) => format!("Cherry-picking {}", commits(c)),
             RefOp::Revert(c, _) => format!("Reverting {}", commits(c)),
             RefOp::Sync(Op::Pull | Op::PullMerge | Op::PullRebase) => "Pulling".into(),
+            RefOp::Bisect(BisectStep::Start { .. }) => "Starting the bisect".into(),
+            RefOp::Bisect(BisectStep::Mark(..) | BisectStep::Next) => "Checking out the next version".into(),
+            RefOp::Bisect(BisectStep::End) => "Ending the bisect".into(),
             _ => return None,
         })
     }
@@ -427,6 +445,13 @@ impl RefOp {
             RefOp::DeleteRemoteTag(r, t) => format!("Delete tag {t} on {r}"),
             RefOp::PushBranch(r, b) => format!("Push {b} to {r}"),
             RefOp::PushTo(b, r, to, _) => format!("Push {b} to {r}/{to}"),
+            RefOp::Bisect(BisectStep::Start { .. }) => "Start a bisect".into(),
+            RefOp::Bisect(BisectStep::Mark(v, of)) => {
+                let v = format!("{v:?}").to_lowercase();
+                format!("Bisect: {} is {v}", &of[..of.len().min(8)]).replace("is skip", "is skipped")
+            }
+            RefOp::Bisect(BisectStep::Next) => "Bisect: the next version".into(),
+            RefOp::Bisect(BisectStep::End) => "End the bisect".into(),
             RefOp::PushEverywhere(b, r) => format!("Push {b} to {}", r.join(", ")),
             RefOp::FastForward(b) => format!("Fast-forward {}", b.join(", ")),
             RefOp::DeleteRemoteBranch(r, b) => format!("Delete {b} on {r}"),
@@ -482,6 +507,8 @@ impl RefOp {
             | RefOp::PushTo(..)
             | RefOp::PushEverywhere(..) => "Pushing",
             RefOp::FastForward(_) => "Moving",
+            RefOp::Bisect(BisectStep::End) => "Ending the bisect",
+            RefOp::Bisect(_) => "Checking out the next version",
             RefOp::DeleteMany(..) => "Deleting",
             RefOp::DeleteRemoteMany(..) => "Deleting on the remote",
             RefOp::StashDropMany(_) => "Dropping the stashes",
@@ -649,6 +676,10 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         RefOp::PushTo(b, rm, to, track) => ffwd_core::push::to_name(git, b, rm, to, *track),
         RefOp::PushEverywhere(b, remotes) => ffwd_core::push::everywhere(git, b, remotes),
         RefOp::FastForward(b) => ffwd_core::branches::fast_forward(git, b),
+        RefOp::Bisect(BisectStep::Start { bad, good }) => ffwd_core::bisect::start(git, bad, good),
+        RefOp::Bisect(BisectStep::Mark(v, of)) => ffwd_core::bisect::mark(git, *v, of),
+        RefOp::Bisect(BisectStep::Next) => ffwd_core::bisect::next(git),
+        RefOp::Bisect(BisectStep::End) => ffwd_core::bisect::end(git),
         RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(git, rm, b),
         RefOp::ApplyPatch(p, three) => ffwd_core::patches::apply(git, p, *three),
         RefOp::PrCheckout(remote, n) => ffwd_core::hosting::checkout(git, remote, *n),

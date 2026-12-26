@@ -405,6 +405,11 @@ impl Ui {
             };
             v.push(item(what, MenuAct::OpenUrl(url.clone())));
         }
+        let bisect = self.bisect_items(c.id);
+        if !bisect.is_empty() {
+            v.push(sep());
+            v.extend(bisect);
+        }
         // Compare (FF-33): with the files on disk, or with a marked commit.
         v.push(sep());
         v.push(item("Compare with the working tree", MenuAct::Compare(c.id, None)));

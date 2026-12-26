@@ -45,6 +45,21 @@ fn activity(ok: bool) -> Box<ActivityEntry> {
     })
 }
 
+/// A running bisect that has `at` checked out.
+fn bisect(at: Oid, skipped: &[Oid]) -> ffwd_core::bisect::State {
+    ffwd_core::bisect::State {
+        bad: oid(2),
+        good: vec![oid(9)],
+        skipped: skipped.to_vec(),
+        at: Some(at),
+        suspects: (2..8).map(oid).collect(),
+        left: 6,
+        tests: 3,
+        start: "main".into(),
+        outcome: ffwd_core::bisect::Outcome::Open,
+    }
+}
+
 /// One of everything a worker can report about the open repository.
 fn messages() -> Vec<(&'static str, Apply)> {
     vec![
@@ -61,6 +76,16 @@ fn messages() -> Vec<(&'static str, Apply)> {
         ("refs: detached, no branches", |u| {
             u.on_tab_msg(1, Msg::Refs(Ok(Refs { head: Some(oid(1)), ..Refs::default() })))
         }),
+        ("a bisect starts", |u| {
+            let refs = Refs { head: Some(oid(1)), bisect: Some(Box::new(bisect(oid(1), &[]))), ..Refs::default() };
+            u.on_tab_msg(1, Msg::Refs(Ok(refs)))
+        }),
+        ("the bisect goes on", |u| {
+            let refs =
+                Refs { head: Some(oid(3)), bisect: Some(Box::new(bisect(oid(3), &[oid(1)]))), ..Refs::default() };
+            u.on_tab_msg(1, Msg::Refs(Ok(refs)))
+        }),
+        ("the bisect ends", |u| u.on_tab_msg(1, Msg::Refs(Ok(Refs { head: Some(oid(1)), ..Refs::default() })))),
         ("a merge stopped", |u| u.on_tab_msg(1, Msg::InProgress(Some("merge")))),
         ("the merge is over", |u| u.on_tab_msg(1, Msg::InProgress(None))),
         ("changes in the way", |u| {
@@ -139,6 +164,7 @@ fn targets(ui: &Ui) -> String {
         format!("settings {:?}", ui.settings_view.as_ref().map(|v| &v.hits)),
         format!("diff bar {:?} {:?}", ui.diff_bar_hits, ui.diff_strip),
         format!("list head {:?} {:?} {:?}", ui.scope_rect, ui.head_find_rect, ui.compare_btns),
+        format!("bisect {:?}", ui.bisect_hits),
         format!("status bar {:?}", ui.notice_btn),
     ]
     .join("\n")
