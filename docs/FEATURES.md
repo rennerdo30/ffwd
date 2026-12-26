@@ -95,7 +95,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Merge (fast-forward, `--no-commit`, squash) | **Built** | Default, fast-forward only, no fast-forward, squash |
 | Rebase | **Built** | Backup ref first |
 | Merge or rebase by drag and drop on the sidebar | M2 | |
-| Conflict prediction before merge, cherry-pick, revert, apply patch | M2 | `git merge-tree` on a worker |
+| Conflict prediction before merge, rebase, cherry-pick, revert, apply patch | **Built** | The merge and rebase dialogs say "No conflicts" or name the files, and for several commits the one it stops at. A cherry-pick or revert that would stop asks first. `git merge-tree` on a worker, with nothing written to the repository; needs Git 2.40 (for several commits 2.45) |
 | Interactive rebase: dialog, quick actions, multi-select, amend during rebase, `--update-refs` | Partial | Plan view with pick, reword, squash, fixup, drop and reordering; no editor ever opens; backup ref; autostash. Rewording keeps the description. Edit stops and `--update-refs` come later |
 | Reorder and squash by drag and drop in the commit list | M2 | |
 | Squash, drop, cherry-pick, revert several commits | **Built** | Pick commits with Ctrl+click, Shift+click, Shift+↑ ↓ or the commit menu. Squash and drop open the prepared plan |
@@ -104,7 +104,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Undo and redo a merge, rebase, cherry-pick, revert or reset | **Built** | The **Undo** button in the notice or `Ctrl+Z` in the history. It refuses when the branch moved on since or uncommitted work would be lost |
 | Revert one file's bad merge resolution | M2 | |
 | Git-flow (option to not merge a release into develop) | M3 | |
-| Bisect: good and bad marks in colour, clickable refs in the status bar | M2 | |
+| Bisect: good and bad marks in colour, clickable refs in the status bar | **Built** | *Find what broke since this version…* in a commit's menu. A strip above the history asks **Good**, **Bad** or **Skip** and counts suspects and tests; answers are marked on their commits, and what is ruled out steps back |
 
 ## 6. Stashes (FF-38)
 

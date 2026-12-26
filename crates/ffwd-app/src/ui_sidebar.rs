@@ -813,6 +813,12 @@ impl Ui {
             cx -= tw + self.pf(4.0);
             self.te.draw(cv, semi, self.pf(11.0), cx + self.pf(4.0), base - self.pf(0.5), &tag, DEL(), tw + 8.0);
             cx -= self.pf(6.0);
+        } else if self.r.refs.bisect.is_some() {
+            let tag = "Bisect";
+            let tw = self.te.measure(semi, self.pf(11.0), tag);
+            cx -= tw + self.pf(4.0);
+            self.te.draw(cv, semi, self.pf(11.0), cx + self.pf(4.0), base - self.pf(0.5), tag, ACCENT_FG(), tw + 8.0);
+            cx -= self.pf(6.0);
         } else if let Some(h) = &head {
             let mut parts: Vec<(String, u32)> = Vec::new();
             if h.upstream_gone {

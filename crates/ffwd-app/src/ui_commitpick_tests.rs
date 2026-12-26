@@ -95,6 +95,7 @@ fn pick_and_cherry_pick_several() {
         [
             "Cherry-pick 2 commits into main",
             "Compare the two",
+            "Find what broke between the two…",
             "Copy 2 SHAs",
             "Take this commit out of the selection",
             "Clear the selection (Esc)"

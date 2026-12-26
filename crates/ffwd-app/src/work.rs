@@ -4,6 +4,7 @@
 
 use ffwd_core::autostash::{Aside, InTheWay, Rest};
 use ffwd_core::diff::{self, Details, FileDiff};
+use ffwd_core::forecast::Forecast;
 use ffwd_core::refops::OpError;
 use ffwd_core::refs::{self, Refs, StatusSummary};
 use ffwd_core::undo::{self, Back, Point};
@@ -167,6 +168,11 @@ pub enum Msg {
     /// A branch, tag or history operation ended.
     /// (with the way back, when it moved the branch).
     RefOp(Result<String, ffwd_core::refops::OpError>, Option<Box<Point>>),
+    /// Whether the operation of open question `id` would conflict (FF-37);
+    /// `None`: it takes a moment.
+    Forecast(u64, Option<Forecast>),
+    /// The operation was not started, since it would stop with conflicts.
+    WillConflict(Box<RefOp>, Forecast),
     /// Git refused `op`, since uncommitted changes are in the way (FF-38).
     InTheWay(Box<RefOp>, InTheWay),
     /// The operation stopped halfway; the changes from before it wait in
@@ -306,10 +312,25 @@ pub enum RefOp {
     ForcePush(Box<ffwd_core::force::Plan>),
     /// Take a history operation back, or redo it (FF-72).
     UndoHistory(Box<Point>),
+    /// A step of a bisect (FF-37).
+    Bisect(BisectStep),
     /// One of these with the uncommitted changes stashed meanwhile (FF-38).
     Aside(Box<RefOp>, Aside),
     /// Put the changes back that wait in the stash with this commit.
     PutBack(String),
+}
+
+/// What a step of a bisect does.
+#[derive(Clone, Debug)]
+pub enum BisectStep {
+    Start {
+        bad: String,
+        good: String,
+    },
+    /// The answer for this commit.
+    Mark(ffwd_core::bisect::Verdict, String),
+    Next,
+    End,
 }
 
 impl RefOp {
@@ -328,8 +349,33 @@ impl RefOp {
             RefOp::CherryPick(c, _) => format!("Cherry-picking {}", commits(c)),
             RefOp::Revert(c, _) => format!("Reverting {}", commits(c)),
             RefOp::Sync(Op::Pull | Op::PullMerge | Op::PullRebase) => "Pulling".into(),
+            RefOp::Bisect(BisectStep::Start { .. }) => "Starting the bisect".into(),
+            RefOp::Bisect(BisectStep::Mark(..) | BisectStep::Next) => "Checking out the next version".into(),
+            RefOp::Bisect(BisectStep::End) => "Ending the bisect".into(),
             _ => return None,
         })
+    }
+
+    /// Whether it can stop with conflicts that a trial finds beforehand.
+    pub fn can_conflict(&self) -> bool {
+        use ffwd_core::refops::MergeMode;
+        match self {
+            RefOp::Merge(_, mode) => *mode != MergeMode::FastForwardOnly,
+            RefOp::Rebase(_) | RefOp::CherryPick(..) | RefOp::Revert(..) => true,
+            _ => false,
+        }
+    }
+
+    /// Tries it without touching anything.
+    fn forecast(&self, git: &Git) -> Forecast {
+        use ffwd_core::forecast as f;
+        match self {
+            RefOp::Merge(w, _) => f::merge(git, w),
+            RefOp::Rebase(o) => f::rebase(git, o),
+            RefOp::CherryPick(c, side) => f::cherry_pick(git, &refs(c), *side),
+            RefOp::Revert(c, side) => f::revert(git, &refs(c), *side),
+            _ => Forecast::Unknown,
+        }
     }
 
     /// What Undo calls this operation and how it goes back, for those that
@@ -399,6 +445,13 @@ impl RefOp {
             RefOp::DeleteRemoteTag(r, t) => format!("Delete tag {t} on {r}"),
             RefOp::PushBranch(r, b) => format!("Push {b} to {r}"),
             RefOp::PushTo(b, r, to, _) => format!("Push {b} to {r}/{to}"),
+            RefOp::Bisect(BisectStep::Start { .. }) => "Start a bisect".into(),
+            RefOp::Bisect(BisectStep::Mark(v, of)) => {
+                let v = format!("{v:?}").to_lowercase();
+                format!("Bisect: {} is {v}", &of[..of.len().min(8)]).replace("is skip", "is skipped")
+            }
+            RefOp::Bisect(BisectStep::Next) => "Bisect: the next version".into(),
+            RefOp::Bisect(BisectStep::End) => "End the bisect".into(),
             RefOp::PushEverywhere(b, r) => format!("Push {b} to {}", r.join(", ")),
             RefOp::FastForward(b) => format!("Fast-forward {}", b.join(", ")),
             RefOp::DeleteRemoteBranch(r, b) => format!("Delete {b} on {r}"),
@@ -454,6 +507,8 @@ impl RefOp {
             | RefOp::PushTo(..)
             | RefOp::PushEverywhere(..) => "Pushing",
             RefOp::FastForward(_) => "Moving",
+            RefOp::Bisect(BisectStep::End) => "Ending the bisect",
+            RefOp::Bisect(_) => "Checking out the next version",
             RefOp::DeleteMany(..) => "Deleting",
             RefOp::DeleteRemoteMany(..) => "Deleting on the remote",
             RefOp::StashDropMany(_) => "Dropping the stashes",
@@ -474,9 +529,35 @@ impl RefOp {
     }
 }
 
-pub fn refop(git: Git, op: RefOp, sink: &Sink) {
+/// How long a check may take before the window says that it runs.
+const QUIET: Duration = Duration::from_millis(150);
+
+/// Finds out whether `op` would conflict, for the open question `id`.
+pub fn look_ahead(git: Git, op: RefOp, id: u64, sink: &Sink) {
+    spawn("forecast", sink, move |sink| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let trial = std::thread::spawn(move || {
+            let _ = tx.send(op.forecast(&git));
+        });
+        let found = rx.recv_timeout(QUIET).or_else(|_| {
+            sink(Msg::Forecast(id, None));
+            rx.recv()
+        });
+        let _ = trial.join();
+        sink(Msg::Forecast(id, Some(found.unwrap_or(Forecast::Unknown))));
+    });
+}
+
+/// `check`: stop and ask when it would conflict (the user was not told).
+pub fn refop(git: Git, op: RefOp, check: bool, sink: &Sink) {
     spawn("refop", sink, move |sink| {
         use ffwd_core::refops as r;
+        if check
+            && op.can_conflict()
+            && let f @ Forecast::Conflicts { .. } = op.forecast(&git)
+        {
+            return sink(Msg::WillConflict(Box::new(op), f));
+        }
         let t = std::time::Instant::now();
         // Long checkouts show git's progress in the status bar (FF-48).
         let verb = op.verb();
@@ -595,6 +676,10 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         RefOp::PushTo(b, rm, to, track) => ffwd_core::push::to_name(git, b, rm, to, *track),
         RefOp::PushEverywhere(b, remotes) => ffwd_core::push::everywhere(git, b, remotes),
         RefOp::FastForward(b) => ffwd_core::branches::fast_forward(git, b),
+        RefOp::Bisect(BisectStep::Start { bad, good }) => ffwd_core::bisect::start(git, bad, good),
+        RefOp::Bisect(BisectStep::Mark(v, of)) => ffwd_core::bisect::mark(git, *v, of),
+        RefOp::Bisect(BisectStep::Next) => ffwd_core::bisect::next(git),
+        RefOp::Bisect(BisectStep::End) => ffwd_core::bisect::end(git),
         RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(git, rm, b),
         RefOp::ApplyPatch(p, three) => ffwd_core::patches::apply(git, p, *three),
         RefOp::PrCheckout(remote, n) => ffwd_core::hosting::checkout(git, remote, *n),

@@ -4,6 +4,7 @@
 //! before it runs (merge modes, rebase, reset, delete). The operations run
 //! on workers (work.rs, ffwd-core refops.rs).
 
+use super::forecast::Ahead;
 use super::*;
 use crate::work::RefOp;
 use ffwd_core::refops::{MergeMode, OpError, ResetMode};
@@ -246,6 +247,11 @@ pub struct Dialog {
     pub error: Option<String>,
     pub busy: bool,
     pub hits: Vec<(Rect, DHit)>,
+    pub ahead: Ahead,
+    /// What a question's buttons need: the width for one row, and how many
+    /// rows they take in the width there is.
+    pub wide: i32,
+    pub button_rows: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +276,14 @@ fn named_refs(v: &[String]) -> String {
 
 /// Space between a dialog's edge and its content.
 const DIALOG_PAD: f32 = 22.0;
+/// The width of a dialog, unless its buttons need more.
+const DIALOG_W: f32 = 560.0;
+/// Space inside a button (both sides), between two, and from one row of them
+/// to the next.
+const BUTTON_PAD: f32 = 28.0;
+const BUTTON_GAP: f32 = 8.0;
+const BUTTON_ROW: f32 = 40.0;
+const WORKING: &str = "Working…";
 
 /// The question before a remote branch is replaced: what goes, and how much
 /// of it lives on in the rewritten branch.
@@ -390,6 +404,11 @@ impl Ui {
                 ffwd_core::hosting::Ci::Failed => "Open the CI run (failed)",
             };
             v.push(item(what, MenuAct::OpenUrl(url.clone())));
+        }
+        let bisect = self.bisect_items(c.id);
+        if !bisect.is_empty() {
+            v.push(sep());
+            v.extend(bisect);
         }
         // Compare (FF-33): with the files on disk, or with a marked commit.
         v.push(sep());
@@ -836,7 +855,7 @@ impl Ui {
         v
     }
 
-    fn merge_ask(&self, target: &str, what: &str, head: &str) -> Ask {
+    pub(super) fn merge_ask(&self, target: &str, what: &str, head: &str) -> Ask {
         Ask {
             title: format!("Merge {what} into {head}"),
             text: format!(
@@ -1104,13 +1123,29 @@ impl Ui {
     }
 
     pub(super) fn open_dialog(&mut self, kind: DialogKind) {
-        self.dialog = Some(Dialog { kind, rows: 0, sel: 0, error: None, busy: false, hits: Vec::new() });
+        let ahead = match &kind {
+            DialogKind::Ask(a) => self.look_ahead(a),
+            _ => Ahead::No,
+        };
+        self.dialog = Some(Dialog {
+            kind,
+            rows: 0,
+            sel: 0,
+            error: None,
+            busy: false,
+            hits: Vec::new(),
+            ahead,
+            wide: 0,
+            button_rows: 1,
+        });
         self.measure_dialog();
         self.damage.full = true;
     }
 
-    /// Counts the rows of an open question's text at the current size.
+    /// The size of an open question at the current scale: what its buttons
+    /// need, and the rows of its text.
     pub(super) fn measure_dialog(&mut self) {
+        self.measure_buttons();
         let inner = self.dialog_rect().w as f32 - 2.0 * self.pf(DIALOG_PAD);
         let (ui, size) = (self.f.ui, self.pf(12.5));
         let Some(d) = &mut self.dialog else { return };
@@ -1121,6 +1156,35 @@ impl Ui {
         }
     }
 
+    fn button_w(&mut self, label: &str) -> i32 {
+        (self.te.measure(self.f.semi, self.pf(12.5), label) + self.pf(BUTTON_PAD)) as i32
+    }
+
+    fn measure_buttons(&mut self) {
+        let Some(DialogKind::Ask(a)) = self.dialog.as_ref().map(|d| &d.kind) else { return };
+        let labels: Vec<String> = a.choices.iter().map(|c| c.0.clone()).collect();
+        let (gap, pad, working) = (self.px(BUTTON_GAP), self.px(DIALOG_PAD), self.button_w(WORKING));
+        let mut widths = vec![self.button_w("Cancel")];
+        // Each may turn into "Working…".
+        widths.extend(labels.iter().rev().map(|l| self.button_w(l).max(working)));
+        let wide = widths.iter().sum::<i32>() + gap * (widths.len() as i32 - 1) + 2 * pad;
+        if let Some(d) = &mut self.dialog {
+            d.wide = wide;
+        }
+        let inner = self.dialog_rect().w - 2 * pad;
+        let (mut rows, mut x) = (1, inner);
+        for w in widths {
+            if x < w && x < inner {
+                rows += 1;
+                x = inner;
+            }
+            x -= w + gap;
+        }
+        if let Some(d) = &mut self.dialog {
+            d.button_rows = rows;
+        }
+    }
+
     pub(super) fn close_dialog(&mut self) {
         if self.dialog.take().is_some() {
             self.damage.full = true;
@@ -1128,7 +1192,8 @@ impl Ui {
     }
 
     pub(super) fn dialog_rect(&self) -> Rect {
-        let w = self.px(560.0).min(self.w as i32 - self.px(40.0));
+        let (wide, more_rows) = self.dialog.as_ref().map_or((0, 0), |d| (d.wide, d.button_rows - 1));
+        let w = self.px(DIALOG_W).max(wide).min(self.w as i32 - self.px(40.0));
         let h = match self.dialog.as_ref().map(|d| &d.kind) {
             // The stash dialog has a line of text above its field.
             Some(DialogKind::Name {
@@ -1154,10 +1219,20 @@ impl Ui {
             // Title, text, room for an error, buttons.
             _ => {
                 let rows = self.dialog.as_ref().map_or(0, |d| d.rows) as f32;
-                self.px(62.0 + rows * 18.0 + 78.0).min(self.h as i32 - self.px(20.0))
+                let quiet = self.dialog.as_ref().is_none_or(|d| matches!(d.ahead, Ahead::No));
+                let ahead = if quiet { 0.0 } else { super::forecast::AHEAD_H };
+                let buttons = 78.0 + more_rows as f32 * BUTTON_ROW;
+                self.px(62.0 + rows * 18.0 + ahead + buttons).min(self.h as i32 - self.px(20.0))
             }
         };
         Rect::new((self.w as i32 - w) / 2, (self.h as i32 - h) / 3, w, h)
+    }
+
+    /// Controls of the open dialog that are not all inside it (the audit).
+    pub fn dialog_hits_outside(&self) -> Vec<Rect> {
+        let d = self.dialog_rect();
+        let hits = self.dialog.iter().flat_map(|d| d.hits.iter().map(|h| h.0));
+        hits.filter(|r| r.intersect(d) != *r).collect()
     }
 
     fn dialog_confirm(&mut self, choice: usize) {
@@ -1317,7 +1392,8 @@ impl Ui {
             Some(op) => {
                 d.busy = true;
                 d.error = None;
-                self.run_refop(op);
+                let told = matches!(d.ahead, Ahead::Known(_));
+                self.run_refop_as(op, told);
             }
             None => {
                 let r = self.dialog_rect();
@@ -1789,14 +1865,17 @@ impl Ui {
     }
 
     pub(super) fn run_refop(&mut self, op: RefOp) {
+        self.run_refop_as(op, false);
+    }
+
+    /// `told`: the user knows whether it will conflict.
+    fn run_refop_as(&mut self, op: RefOp, told: bool) {
         // A batch delete or drop uses up the pick (FF-36); a push keeps it.
         if matches!(op, RefOp::DeleteMany(..) | RefOp::DeleteRemoteMany(..) | RefOp::StashDropMany(_)) {
             self.r.side_multi.clear();
             self.damage.rects.push(self.lay.side);
         }
-        if matches!(op, RefOp::CherryPick(..) | RefOp::Revert(..)) {
-            self.clear_commit_picks();
-        }
+        self.replaying = matches!(op, RefOp::CherryPick(..) | RefOp::Revert(..));
         if let RefOp::Checkout(b) = &op
             && let Some(p) = self.worktree_of(b).filter(|w| !w.missing).map(|w| w.path.to_string())
         {
@@ -1823,7 +1902,7 @@ impl Ui {
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
         let sink = (self.sinks)(t.id);
         self.set_notice(format!("{}…", op.verb()));
-        crate::work::refop(g, op, &sink);
+        crate::work::refop(g, op, !told, &sink);
     }
 
     /// Git refused `op`, since it would overwrite uncommitted changes: say
@@ -1919,6 +1998,9 @@ impl Ui {
             && i != self.cur_tab
         {
             self.close_tab(i);
+        }
+        if std::mem::take(&mut self.replaying) && matches!(r, Ok(_) | Err(OpError::Conflicts { .. })) {
+            self.clear_commit_picks();
         }
         match r {
             Ok(m) => {
@@ -2345,8 +2427,12 @@ impl Ui {
                 hits.push((t, DHit::Toggle));
             }
         }
+        if let DialogKind::Ask(_) = &d.kind {
+            self.paint_ahead(cv, &d.ahead, x0, y + self.pf(12.0), inner);
+        }
         if let Some(e) = &d.error {
-            self.te.draw(cv, ui, self.pf(12.0), x0, (r.bottom() - self.px(58.0)) as f32, e, DEL(), inner);
+            let above = self.px(58.0 + (d.button_rows - 1) as f32 * BUTTON_ROW);
+            self.te.draw(cv, ui, self.pf(12.0), x0, (r.bottom() - above) as f32, e, DEL(), inner);
         }
         // Buttons, right to left: Cancel, then the choices.
         let choices: Vec<(String, bool)> = match &d.kind {
@@ -2376,13 +2462,13 @@ impl Ui {
                 false,
             )],
         };
-        let by = r.bottom() - self.px(48.0);
+        let mut by = r.bottom() - self.px(48.0);
         let bh = self.px(32.0);
         let mut bx = r.right() - pad;
         // Nothing to choose: it only tells something.
         let told = choices.is_empty();
         let out = if told { "Close" } else { "Cancel" };
-        let cw = (self.te.measure(semi, self.pf(12.5), out) + self.pf(28.0)) as i32;
+        let cw = self.button_w(out);
         let cancel = Rect::new(bx - cw, by, cw, bh);
         let (bg, border) = self.control_colors(Hot::Dialog(hits.len()), BG_BAR(), BORDER());
         cv.round_border(cancel, self.pf(7.0), border, bg);
@@ -2397,10 +2483,20 @@ impl Ui {
             cw as f32,
         );
         hits.push((cancel, DHit::Cancel));
-        bx = cancel.x - self.px(8.0);
+        bx = cancel.x - self.px(BUTTON_GAP);
+        let hint_y = (by as f32 + self.pf(21.0)).round();
+        let mut hint_end = bx;
         for (i, (label, dangerous)) in choices.iter().enumerate().rev() {
-            let label = if d.busy && i == d.sel { "Working…".to_string() } else { label.clone() };
-            let w = (self.te.measure(semi, self.pf(12.5), &label) + self.pf(28.0)) as i32;
+            let label = if d.busy && i == d.sel { WORKING.to_string() } else { label.clone() };
+            // Nothing is as wide as a very long branch name.
+            let (fs, most) = (self.pf(12.5), inner - self.pf(BUTTON_PAD));
+            let label = fit_middle(&mut self.te, semi, fs, &label, most);
+            let w = self.button_w(&label);
+            if bx - w < r.x + pad && bx < r.right() - pad {
+                // The next row, above this one.
+                by -= self.px(BUTTON_ROW);
+                bx = r.right() - pad;
+            }
             let b = Rect::new(bx - w, by, w, bh);
             let selected = i == d.sel;
             let hot = self.is_hot(Hot::Dialog(hits.len()));
@@ -2422,21 +2518,31 @@ impl Ui {
                 w as f32,
             );
             hits.push((b, DHit::Choice(i)));
-            bx = b.x - self.px(8.0);
+            bx = b.x - self.px(BUTTON_GAP);
+            if b.y == cancel.y {
+                hint_end = bx;
+            }
         }
         // The longest hint that fits beside the buttons, never a cut one.
-        let room = (bx - x0 as i32) as f32 - self.pf(8.0);
+        let room = (hint_end - x0 as i32) as f32 - self.pf(8.0);
         let hints: &[&str] = match &d.kind {
             DialogKind::Tag(_) => &["Ctrl+Enter creates it · Tab: next field · Esc cancels", "Ctrl+Enter creates it"],
             _ if told => &["Esc closes"],
             _ => &["Enter runs the highlighted button · Esc cancels", "Enter confirms · Esc cancels", "Esc cancels"],
         };
         if let Some(hint) = hints.iter().find(|h| self.te.measure(ui, self.pf(11.0), h) <= room) {
-            self.te.draw(cv, ui, self.pf(11.0), x0, (by as f32 + self.pf(21.0)).round(), hint, TEXT_4(), room);
+            self.te.draw(cv, ui, self.pf(11.0), x0, hint_y, hint, TEXT_4(), room);
         }
         cv.set_clip(old);
         d.hits = hits;
         self.dialog = Some(d);
+    }
+
+    /// Tests: a question with these buttons.
+    #[cfg(test)]
+    pub(super) fn ask_with(&mut self, labels: &[&str]) {
+        let choices = labels.iter().map(|l| (l.to_string(), RefOp::Abort("merge"), false)).collect();
+        self.open_dialog(DialogKind::Ask(Ask { title: "Which one?".into(), text: "One line.".into(), choices }));
     }
 
     /// Snapshot only: the selected commit's menu, first item highlighted.

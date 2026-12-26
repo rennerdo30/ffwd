@@ -15,6 +15,8 @@ pub enum Hot {
     Scope,
     /// The comparison header's Swap (0) and Close (1).
     Compare(usize),
+    /// A button of the bisect strip.
+    Bisect(usize),
     /// The history header's Find button.
     HeadFind,
     /// The status bar's action button.
@@ -131,6 +133,11 @@ impl Ui {
         if self.r.search.is_none() && self.scope_rect.contains(x, y) {
             return Some(Hot::Scope);
         }
+        if let Some(k) = self.bisect_hits.iter().position(|h| h.0.contains(x, y))
+            && self.lay.bisect.contains(x, y)
+        {
+            return Some(Hot::Bisect(k));
+        }
         if let Some(k) = self.compare_btns.iter().position(|b| b.contains(x, y)) {
             return Some(Hot::Compare(k));
         }
@@ -168,6 +175,7 @@ impl Ui {
             Hot::Search => self.search_rect.inset(-2, -2),
             Hot::Scope => self.scope_rect.inset(-2, -2),
             Hot::Compare(k) => self.compare_btns[k].inset(-2, -2),
+            Hot::Bisect(k) => self.bisect_hits.get(k).map_or(self.lay.bisect, |h| h.0.inset(-2, -2)),
             Hot::HeadFind => self.head_find_rect.inset(-2, -2),
             Hot::Notice => self.notice_btn.inset(-2, -2),
             Hot::Row(r) => self.row_rect(r).unwrap_or_default(),

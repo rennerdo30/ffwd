@@ -128,6 +128,9 @@ fn a_stopped_merge_offers_the_changes_afterwards() {
     write(&g, "f.txt", mine);
     let Some(mut l) = Live::open(&base) else { return };
     l.ui.run_refop(RefOp::Merge("topic".into(), ffwd_core::refops::MergeMode::Default));
+    // It will conflict, and the changes are in the way of it, too.
+    l.wait("the warning", |u| matches!(u.dialog.as_ref().map(|d| &d.ahead), Some(forecast::Ahead::Known(_))));
+    l.ui.key(Key::Enter);
     question(&mut l);
     l.ui.key(Key::Enter);
     l.wait("the stopped merge", |u| u.r.changes.in_progress == Some("merge"));
