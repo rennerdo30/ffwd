@@ -100,6 +100,8 @@ pub enum MenuAct {
     DiscardLines,
     /// A new tag at this commit: opens its dialog.
     NewTag(String),
+    /// A new worktree with this checked out: opens its dialog.
+    NewWorktree(ffwd_core::worktrees::Source),
     /// Show an annotated tag's message, tagger and signature.
     ShowTag(String),
     /// Pick exactly these commits.
@@ -219,6 +221,8 @@ pub enum DialogKind {
     Ask(Ask),
     /// A new tag (ui_tagdialog.rs).
     Tag(Box<super::tag_dialog::TagForm>),
+    /// A new worktree (ui_worktreedialog.rs).
+    Worktree(Box<super::worktree_dialog::WorktreeForm>),
 }
 
 pub struct Dialog {
@@ -234,7 +238,7 @@ pub struct Dialog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DHit {
     Field,
-    /// The second, larger field.
+    /// The second field.
     Message,
     Toggle,
     Choice(usize),
@@ -319,6 +323,7 @@ impl Ui {
         v.push(sep());
         v.push(item("Create branch here…", MenuAct::Name(NameAct::CreateBranch { at: sha.clone() })));
         v.push(item("Create tag here…", MenuAct::NewTag(sha.clone())));
+        v.push(item("New worktree here…", MenuAct::NewWorktree(new_branch_at(&sha))));
         if let Some(h) = &head {
             let what = locals.first().cloned().unwrap_or_else(|| short.clone());
             let target = locals.first().cloned().unwrap_or_else(|| sha.clone());
@@ -572,7 +577,12 @@ impl Ui {
         };
         if let Some(name) = key.strip_prefix("b:") {
             let is_head = head.as_deref() == Some(name);
-            if !is_head {
+            let elsewhere = self.worktree_of(name).filter(|w| !w.missing);
+            if let Some(w) = elsewhere {
+                // Git checks a branch out in one worktree only.
+                let folder = w.path.rsplit(['/', '\\']).next().unwrap_or(&w.path);
+                v.push(item(format!("Open its worktree {folder}"), MenuAct::OpenTab(PathBuf::from(&*w.path))));
+            } else if !is_head {
                 v.push(item(format!("Checkout {name}"), MenuAct::Run(RefOp::Checkout(name.into()))));
             }
             merge_rebase(&mut v, name);
@@ -581,6 +591,14 @@ impl Ui {
                 format!("Create branch from {name}…"),
                 MenuAct::Name(NameAct::CreateBranch { at: name.into() }),
             ));
+            if is_head {
+                v.push(item(format!("New worktree from {name}…"), MenuAct::NewWorktree(new_branch_at(name))));
+            } else if elsewhere.is_none() {
+                v.push(item(
+                    format!("Open {name} in a new worktree…"),
+                    MenuAct::NewWorktree(ffwd_core::worktrees::Source::Branch(name.into())),
+                ));
+            }
             v.push(item("Rename…", MenuAct::Name(NameAct::Rename { old: name.into() })));
             // Track a remote branch, or change which one (FF-36).
             let current = self
@@ -622,6 +640,13 @@ impl Ui {
                 format!("Create branch from {name}…"),
                 MenuAct::Name(NameAct::CreateBranch { at: name.into() }),
             ));
+            // Its local branch may be checked out somewhere already.
+            if head.as_deref() != Some(branch.as_str()) && self.worktree_of(&branch).is_none() {
+                v.push(item(
+                    format!("Open {name} in a new worktree…"),
+                    MenuAct::NewWorktree(ffwd_core::worktrees::Source::Remote(name.into())),
+                ));
+            }
             if !rm.is_empty() && branch != "HEAD" {
                 v.push(sep());
                 v.push(danger(
@@ -679,27 +704,7 @@ impl Ui {
             v.push(item("Copy path", MenuAct::Copy(path)));
             v.push(item("Copy URL", MenuAct::Copy(s.url.to_string())));
         } else if let Some(path) = key.strip_prefix("w:") {
-            // A worktree (FF-45): open it, a terminal or the agent's CLI
-            // there, remove it (Git refuses one with changes).
-            let p = PathBuf::from(path);
-            let main = self.r.refs.worktrees.first().is_some_and(|w| **w == *path);
-            v.push(item("Open in a new tab", MenuAct::OpenTab(p.clone())));
-            v.push(item("Open terminal here", MenuAct::OpenTerminal(p.clone())));
-            v.push(item(open_folder_label(), MenuAct::OpenFolder(p.clone())));
-            v.push(sep());
-            v.extend(self.agent_terminal_menu(Some(p), false));
-            v.push(sep());
-            v.push(item("Copy path", MenuAct::Copy(path.to_string())));
-            if !main {
-                v.push(danger(
-                    "Remove worktree…",
-                    MenuAct::Ask(Box::new(Ask {
-                        title: format!("Remove the worktree {path}?"),
-                        text: "The folder is deleted; its branch and commits stay. Git refuses when it has changes or untracked files, so nothing unsaved is lost.".into(),
-                        choices: vec![("Remove worktree".into(), RefOp::WorktreeRemove(path.to_string()), true)],
-                    })),
-                ));
-            }
+            return self.worktree_menu(path);
         } else if key == "h:submodules" {
             v.push(item("Update all submodules", MenuAct::Run(RefOp::SubUpdate(None))));
             v.push(item("Make all URLs relative", MenuAct::Run(RefOp::SubRelative(None))));
@@ -734,6 +739,8 @@ impl Ui {
             let mark = |on: bool, t: &str| if on { format!("✓ {t}") } else { t.to_string() };
             v.push(item(mark(!recent, "Sort by name"), MenuAct::BranchOrder(false)));
             v.push(item(mark(recent, "Sort by most recent commit"), MenuAct::BranchOrder(true)));
+        } else if key == "h:worktrees" {
+            v.push(item("New worktree…", MenuAct::NewWorktree(self.head_source())));
         } else if key == "h:remotes" {
             v.push(item("Add remote…", MenuAct::Name(NameAct::AddRemoteUrl)));
             v.push(item("Fetch all remotes", MenuAct::Run(RefOp::Sync(ffwd_core::ops::Op::Fetch))));
@@ -907,6 +914,7 @@ impl Ui {
             Some(MenuAct::Discard) => self.discard_selected(),
             Some(MenuAct::NewTag(at)) => self.open_tag_dialog(at),
             Some(MenuAct::ShowTag(name)) => self.show_tag(name),
+            Some(MenuAct::NewWorktree(source)) => self.open_worktree_dialog(source),
             Some(MenuAct::PickCommits(v)) => self.pick_commits(v),
             Some(MenuAct::Together(v, what)) => self.open_rebase_together(v, what),
             Some(MenuAct::PickFiles(v)) => self.pick_files(v),
@@ -1097,6 +1105,7 @@ impl Ui {
             }
             Some(DialogKind::Name { .. }) => self.px(210.0),
             Some(DialogKind::Tag(_)) => self.px(super::tag_dialog::TAG_DIALOG_H),
+            Some(DialogKind::Worktree(f)) => self.px(super::worktree_dialog::HEIGHTS[usize::from(!f.is_new())]),
             // Title, text, room for an error, buttons.
             _ => {
                 let rows = self.dialog.as_ref().map_or(0, |d| d.rows) as f32;
@@ -1113,6 +1122,7 @@ impl Ui {
         }
         match &d.kind {
             DialogKind::Tag(_) => return self.tag_confirm(),
+            DialogKind::Worktree(_) => return self.worktree_confirm(),
             DialogKind::Ask(a) if a.choices.is_empty() => return self.close_dialog(),
             _ => {}
         }
@@ -1205,7 +1215,7 @@ impl Ui {
             return;
         }
         let op = match &d.kind {
-            DialogKind::Tag(_) => unreachable!("handled above"),
+            DialogKind::Tag(_) | DialogKind::Worktree(_) => unreachable!("handled above"),
             DialogKind::Ask(a) => a.choices.get(choice).map(|c| c.1.clone()),
             DialogKind::Name { act, field, checkout } => {
                 let n = field.text().trim().to_string();
@@ -1261,13 +1271,15 @@ impl Ui {
     }
 
     pub(super) fn dialog_key(&mut self, k: Key) {
-        if self.dialog.as_ref().is_some_and(super::tag_dialog::is_tag) {
-            return self.tag_key(k);
+        match self.dialog.as_ref().map(|d| &d.kind) {
+            Some(DialogKind::Tag(_)) => return self.tag_key(k),
+            Some(DialogKind::Worktree(_)) => return self.worktree_key(k),
+            _ => {}
         }
         let Some(d) = &mut self.dialog else { return };
         let n = match &d.kind {
             DialogKind::Ask(a) => a.choices.len().max(1),
-            DialogKind::Name { .. } | DialogKind::Tag(_) => 1,
+            _ => 1,
         };
         match (&mut d.kind, k) {
             (_, Key::Esc) => return self.close_dialog(),
@@ -1282,31 +1294,7 @@ impl Ui {
             }
             (DialogKind::Name { field, act, .. }, k) => {
                 let ref_name = matches!(act, NameAct::CreateBranch { .. } | NameAct::Rename { .. });
-                match k {
-                    // Branch and tag names can't hold spaces: type "-" (FF-36).
-                    Key::Char(' ') if ref_name => field.insert("-"),
-                    Key::Char(c) => field.insert(c.encode_utf8(&mut [0; 4])),
-                    Key::Backspace => field.backspace(),
-                    Key::CtrlBackspace => field.delete_word(),
-                    Key::Delete => field.delete(),
-                    Key::Left => field.left(),
-                    Key::Right => field.right(),
-                    Key::Home => field.home(),
-                    Key::End => field.end(),
-                    Key::Ctrl('a') => field.select_all(),
-                    Key::Ctrl('v') => {
-                        if let Some(t) = crate::platform::clipboard() {
-                            let line = t.lines().next().unwrap_or("");
-                            if ref_name {
-                                let dashed: Vec<&str> = line.split_whitespace().collect();
-                                field.insert(&dashed.join("-"));
-                            } else {
-                                field.insert(line);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                field_key(field, k, ref_name);
                 // Branch and tag names say what's wrong while typing.
                 let text = field.text().trim().to_string();
                 d.error =
@@ -1328,6 +1316,9 @@ impl Ui {
             Some(DHit::Choice(i)) => self.dialog_confirm(i),
             Some(DHit::Cancel) => self.close_dialog(),
             Some(h) if self.dialog.as_ref().is_some_and(super::tag_dialog::is_tag) => self.tag_click(h),
+            Some(h) if matches!(self.dialog, Some(Dialog { kind: DialogKind::Worktree(_), .. })) => {
+                self.worktree_click(h)
+            }
             Some(DHit::Toggle) => {
                 if let Some(Dialog { kind: DialogKind::Name { checkout, .. }, .. }) = &mut self.dialog {
                     *checkout = !*checkout;
@@ -1724,6 +1715,17 @@ impl Ui {
         if matches!(op, RefOp::CherryPick(..) | RefOp::Revert(..)) {
             self.clear_commit_picks();
         }
+        if let RefOp::Checkout(b) = &op
+            && let Some(p) = self.worktree_of(b).filter(|w| !w.missing).map(|w| w.path.to_string())
+        {
+            // Git has a branch checked out in one place only: go there.
+            self.close_dialog();
+            self.open_tab(PathBuf::from(&p));
+            return self.set_notice(format!("{b} is checked out in this worktree"));
+        }
+        if let RefOp::WorktreeRemove(p, _) = &op {
+            self.removing = Some(PathBuf::from(p));
+        }
         let sync = match &op {
             RefOp::Sync(o) => Some((*o, None)),
             RefOp::Aside(inner, a) => match **inner {
@@ -1829,6 +1831,13 @@ impl Ui {
     }
 
     pub(super) fn on_refop(&mut self, r: Result<String, OpError>, back: Option<Box<ffwd_core::undo::Point>>) {
+        // A removed worktree's tab has nothing to show any more.
+        if let (Some(p), Ok(_)) = (self.removing.take(), &r)
+            && let Some(i) = self.tabs.iter().position(|t| super::same_path(&t.path, &p))
+            && i != self.cur_tab
+        {
+            self.close_tab(i);
+        }
         match r {
             Ok(m) => {
                 self.close_dialog();
@@ -2093,6 +2102,34 @@ impl Ui {
         self.menu = Some(m);
     }
 
+    /// A single-line text field in `r`; the end the user types at stays in
+    /// view when the text is longer than the field.
+    pub(super) fn paint_field(&mut self, cv: &mut Canvas, r: Rect, f: &TextField, hint: &str, on: bool) {
+        let (ui, size) = (self.f.ui, self.pf(13.0));
+        cv.round_border(r, self.pf(7.0), if on { ACCENT() } else { BORDER() }, BG_INPUT());
+        let base = (r.y as f32 + r.h as f32 / 2.0 + self.pf(4.5)).round();
+        let maxw = r.w as f32 - self.pf(24.0);
+        let caret = self.te.measure(ui, size, &f.text()[..f.cursor()]);
+        let tx = r.x as f32 + self.pf(12.0) - (caret - maxw).max(0.0);
+        let inside = r.inset(self.px(10.0), self.px(2.0));
+        let old = cv.set_clip(cv.clip().intersect(inside));
+        if f.text().is_empty() {
+            self.te.draw(cv, ui, size, tx, base, hint, TEXT_4(), maxw);
+        } else {
+            let w = self.te.measure(ui, size, f.text());
+            if f.all_selected() {
+                let sel = Rect::new(tx as i32 - 2, r.y + self.px(8.0), w as i32 + 4, r.h - self.px(16.0));
+                cv.fill_round(sel, self.pf(3.0), BG_TEXT_SELECT());
+            }
+            self.te.draw(cv, ui, size, tx, base, f.text(), TEXT(), w + 2.0);
+        }
+        if on {
+            let bar = Rect::new((tx + caret) as i32 + 1, r.y + self.px(9.0), self.px(1.5).max(1), r.h - self.px(18.0));
+            cv.fill(bar, ACCENT());
+        }
+        cv.set_clip(old);
+    }
+
     pub(super) fn paint_dialog(&mut self, cv: &mut Canvas) {
         // Before the dialog is taken out: its size depends on it.
         let r = self.dialog_rect();
@@ -2107,6 +2144,10 @@ impl Ui {
         let (title, text) = match &d.kind {
             DialogKind::Ask(a) => (a.title.clone(), a.text.clone()),
             DialogKind::Tag(f) => (format!("New tag at {}", short_ref(&f.at)), String::new()),
+            DialogKind::Worktree(f) => (
+                f.title(),
+                "A second folder of this repository with a branch of its own. It opens in a new tab.".to_string(),
+            ),
             DialogKind::Name { act, .. } => match act {
                 NameAct::CreateBranch { at } => (format!("New branch at {}", short_ref(at)), String::new()),
                 NameAct::Rename { old } => (format!("Rename {old}"), String::new()),
@@ -2173,39 +2214,25 @@ impl Ui {
         if let DialogKind::Tag(f) = &d.kind {
             self.paint_tag_form(cv, f, x0, y, inner, &mut hits);
         }
+        if let DialogKind::Worktree(f) = &d.kind {
+            self.paint_worktree_form(cv, f, x0, y, inner, &mut hits);
+        }
         if let DialogKind::Name { field, checkout, act } = &d.kind {
             let f = Rect::new(x0 as i32, y as i32 - self.px(12.0), inner as i32, self.px(36.0));
-            cv.round_border(f, self.pf(7.0), ACCENT(), BG_INPUT());
-            let fb = (f.y as f32 + f.h as f32 / 2.0 + self.pf(4.5)).round();
-            let tx = f.x as f32 + self.pf(12.0);
-            if field.text().is_empty() {
-                let ph = match act {
-                    NameAct::StashSave | NameAct::StashFiles { .. } => "Message (optional)",
-                    NameAct::StashRename { .. } => "Stash message",
-                    NameAct::AddRemoteUrl | NameAct::RemoteUrl { .. } => "https://github.com/owner/repo.git",
-                    NameAct::AddRemoteName { .. } | NameAct::RenameRemote { .. } => "origin",
-                    NameAct::SetUpstream { .. } => "origin/main",
-                    NameAct::CloneUrl => "https://github.com/owner/repo.git",
-                    NameAct::CloneDest { .. } | NameAct::InitDir => "Folder",
-                    NameAct::AddSubmoduleUrl => "https://github.com/owner/library.git",
-                    NameAct::AddSubmodulePath { .. } | NameAct::MoveSubmodule { .. } => "vendor/library",
-                    NameAct::SavePatch { .. } | NameAct::ApplyPatchFile => "File path",
-                    _ => "feature/my-change",
-                };
-                self.te.draw(cv, ui, self.pf(13.0), tx, fb, ph, TEXT_4(), inner);
-            } else {
-                if field.all_selected() {
-                    let w = self.te.measure(ui, self.pf(13.0), field.text());
-                    cv.fill_round(
-                        Rect::new(tx as i32 - 2, f.y + self.px(8.0), w as i32 + 4, f.h - self.px(16.0)),
-                        self.pf(3.0),
-                        BG_TEXT_SELECT(),
-                    );
-                }
-                self.te.draw(cv, ui, self.pf(13.0), tx, fb, field.text(), TEXT(), inner);
-            }
-            let cx = tx + self.te.measure(ui, self.pf(13.0), &field.text()[..field.cursor()]);
-            cv.fill(Rect::new(cx as i32 + 1, f.y + self.px(9.0), self.px(1.5).max(1), f.h - self.px(18.0)), ACCENT());
+            let ph = match act {
+                NameAct::StashSave | NameAct::StashFiles { .. } => "Message (optional)",
+                NameAct::StashRename { .. } => "Stash message",
+                NameAct::AddRemoteUrl | NameAct::RemoteUrl { .. } => "https://github.com/owner/repo.git",
+                NameAct::AddRemoteName { .. } | NameAct::RenameRemote { .. } => "origin",
+                NameAct::SetUpstream { .. } => "origin/main",
+                NameAct::CloneUrl => "https://github.com/owner/repo.git",
+                NameAct::CloneDest { .. } | NameAct::InitDir => "Folder",
+                NameAct::AddSubmoduleUrl => "https://github.com/owner/library.git",
+                NameAct::AddSubmodulePath { .. } | NameAct::MoveSubmodule { .. } => "vendor/library",
+                NameAct::SavePatch { .. } | NameAct::ApplyPatchFile => "File path",
+                _ => "feature/my-change",
+            };
+            self.paint_field(cv, f, field, ph, true);
             hits.push((f, DHit::Field));
             y = f.bottom() as f32 + self.pf(24.0);
             if matches!(act, NameAct::CreateBranch { .. } | NameAct::StashSave) {
@@ -2236,6 +2263,7 @@ impl Ui {
         let choices: Vec<(String, bool)> = match &d.kind {
             DialogKind::Ask(a) => a.choices.iter().map(|c| (c.0.clone(), c.2)).collect(),
             DialogKind::Tag(_) => vec![("Create tag".into(), false)],
+            DialogKind::Worktree(_) => vec![("Create worktree".into(), false)],
             DialogKind::Name { act, .. } => vec![(
                 match act {
                     NameAct::CreateBranch { .. } => "Create branch".into(),
@@ -2362,11 +2390,43 @@ impl Ui {
 }
 
 /// A SHA shortened; branch and tag names as they are.
-fn short_ref(s: &str) -> String {
+fn new_branch_at(at: &str) -> ffwd_core::worktrees::Source {
+    ffwd_core::worktrees::Source::New { branch: String::new(), at: at.into() }
+}
+
+/// A key in a single-line field. With `name` it holds a branch or tag name:
+/// those can't have spaces, so a space types "-" (FF-36).
+pub(super) fn field_key(f: &mut TextField, k: Key, name: bool) {
+    match k {
+        Key::Char(' ') if name => f.insert("-"),
+        Key::Char(c) => f.insert(c.encode_utf8(&mut [0; 4])),
+        Key::Backspace => f.backspace(),
+        Key::CtrlBackspace => f.delete_word(),
+        Key::Delete => f.delete(),
+        Key::Left => f.left(),
+        Key::Right => f.right(),
+        Key::Home => f.home(),
+        Key::End => f.end(),
+        Key::Ctrl('a') => f.select_all(),
+        Key::Ctrl('v') => {
+            if let Some(t) = crate::platform::clipboard() {
+                let line = t.lines().next().unwrap_or("");
+                if name {
+                    f.insert(&line.split_whitespace().collect::<Vec<_>>().join("-"));
+                } else {
+                    f.insert(line);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn short_ref(s: &str) -> String {
     if s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit()) { s[..8].to_string() } else { s.to_string() }
 }
 
-fn open_folder_label() -> &'static str {
+pub(super) fn open_folder_label() -> &'static str {
     if cfg!(windows) {
         "Show in Explorer"
     } else if cfg!(target_os = "macos") {

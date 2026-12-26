@@ -59,6 +59,8 @@ pub use icons::Glyph;
 mod search_view;
 #[path = "ui_tagdialog.rs"]
 mod tag_dialog;
+#[path = "ui_worktreedialog.rs"]
+mod worktree_dialog;
 use menu::{Dialog, DialogKind, Menu, NameAct, PatchSrc};
 #[path = "ui_hover.rs"]
 mod hover;
@@ -350,6 +352,7 @@ const CMD_ACTIONS: &str = "Commit actions…";
 const CMD_SEARCH: &str = "Search commits…";
 const CMD_BRANCH: &str = "Create branch here";
 const CMD_TAG: &str = "Create tag here";
+const CMD_WORKTREE: &str = "New worktree…";
 const CMD_PICK: &str = "Cherry-pick the selected commits";
 const CMD_REVERT: &str = "Revert the selected commits";
 const CMD_STASH: &str = "Stash changes";
@@ -397,6 +400,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("Commit staged changes", "Ctrl Enter"),
     (CMD_BRANCH, "Ctrl B"),
     (CMD_TAG, "Ctrl Shift G"),
+    (CMD_WORKTREE, ""),
     (CMD_PICK, ""),
     (CMD_REVERT, ""),
     (CMD_REBASE_I, "Ctrl Shift R"),
@@ -733,6 +737,8 @@ pub struct Ui {
     last_click: Option<(std::time::Instant, i32, i32)>,
     /// Ctrl (Cmd on macOS) and Shift held at the last click.
     pub click_mods: (bool, bool),
+    /// The worktree that is being removed: its tab goes with it.
+    removing: Option<PathBuf>,
     /// The notice says how many are picked.
     pick_notice: bool,
     cursor: Cursor,
@@ -946,6 +952,7 @@ impl Ui {
             last_click: None,
             click_mods: (false, false),
             pick_notice: false,
+            removing: None,
             cursor: Cursor::Default,
             pointer_at: None,
             damage: Damage { full: true, ..Default::default() },
@@ -1189,6 +1196,9 @@ impl Ui {
         }
         if let Msg::RepoReady(r) = m {
             return self.on_repo_ready(r);
+        }
+        if let Msg::WorktreeReady(p) = m {
+            return self.open_tab(p);
         }
         // The activity log is app-wide: background tabs log at once.
         if let Msg::Activity(e) = m {
@@ -1881,7 +1891,7 @@ impl Ui {
             Msg::AiPrepared { seq, result } => self.on_ai_prepared(seq, result),
             Msg::AiToken { seq, text } => self.on_ai_token(seq, text),
             Msg::AiDone { seq, result } => self.on_ai_done(seq, result),
-            Msg::CloneProgress(_) | Msg::RepoReady(_) => {}
+            Msg::CloneProgress(_) | Msg::RepoReady(_) | Msg::WorktreeReady(_) => {}
             Msg::SyncMarks(ahead, behind) => {
                 self.r.ahead_ids = ahead.into_iter().collect();
                 self.r.behind_ids = behind.into_iter().collect();
@@ -3278,6 +3288,10 @@ impl Ui {
             CMD_CREATE_PR => self.create_pr(),
             CMD_REFLOG => self.enter_reflog(),
             CMD_AI_COMMIT => self.ai_draft(),
+            CMD_WORKTREE => {
+                let from = self.head_source();
+                self.open_worktree_dialog(from);
+            }
             CMD_CLONE => self.open_dialog(DialogKind::Name {
                 act: NameAct::CloneUrl,
                 field: TextField::default(),
@@ -5538,6 +5552,9 @@ mod rewrite_tests;
 #[cfg(test)]
 #[path = "ui_tagdialog_tests.rs"]
 mod tag_dialog_tests;
+#[cfg(test)]
+#[path = "ui_worktreedialog_tests.rs"]
+mod worktree_dialog_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -10190,7 +10207,8 @@ pub(crate) mod tests {
         assert_eq!(all.len(), 5 + 2 * (ffwd_agent::presets::PRESETS.len() - 1));
         let (codex, _) = ui.agent_config_for(Some("codex"));
         assert_eq!(codex.interactive_command, "codex");
-        ui.r.refs.worktrees = vec!["E:/r/main".into(), "E:/r/.ffwd-agents/r/fix".into()];
+        let tree = |p: &str| ffwd_core::worktrees::Worktree { path: p.into(), ..Default::default() };
+        ui.r.refs.worktrees = vec![tree("E:/r/main"), tree("E:/r/.ffwd-agents/r/fix")];
         let main = labels(ui.ref_menu("w:E:/r/main"));
         assert!(main.iter().any(|l| l == "Open in a new tab") && main.iter().any(|l| l == "Open terminal here"));
         assert!(main.iter().any(|l| l == "Open Claude Code in this worktree (WSL + bubblewrap)"), "{main:?}");

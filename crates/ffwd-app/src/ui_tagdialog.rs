@@ -119,29 +119,7 @@ impl Ui {
             (_, Key::Tab) => f.move_focus(false),
             (_, Key::BackTab) => f.move_focus(true),
             (TagField::Name, Key::Down) => f.focus = TagField::Message,
-            (TagField::Name, k) => {
-                let n = &mut f.name;
-                match k {
-                    // Tag names can't hold spaces: type "-" (FF-36).
-                    Key::Char(' ') => n.insert("-"),
-                    Key::Char(c) => n.insert(c.encode_utf8(&mut [0; 4])),
-                    Key::Backspace => n.backspace(),
-                    Key::CtrlBackspace => n.delete_word(),
-                    Key::Delete => n.delete(),
-                    Key::Left => n.left(),
-                    Key::Right => n.right(),
-                    Key::Home => n.home(),
-                    Key::End => n.end(),
-                    Key::Ctrl('a') => n.select_all(),
-                    Key::Ctrl('v') => {
-                        if let Some(t) = crate::platform::clipboard() {
-                            let words: Vec<&str> = t.lines().next().unwrap_or("").split_whitespace().collect();
-                            n.insert(&words.join("-"));
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            (TagField::Name, k) => super::menu::field_key(&mut f.name, k, true),
             (TagField::Message, k) => {
                 let m = &mut f.message;
                 match k {
@@ -214,24 +192,8 @@ impl Ui {
         // Name.
         let nr = Rect::new(x0 as i32, y as i32 - self.px(12.0), inner as i32, self.px(36.0));
         let on = f.focus == TagField::Name;
-        cv.round_border(nr, self.pf(7.0), frame(on), BG_INPUT());
-        let base = (nr.y as f32 + nr.h as f32 / 2.0 + self.pf(4.5)).round();
-        let tx = nr.x as f32 + self.pf(12.0);
-        let maxw = inner - self.pf(24.0);
-        if f.name.text().is_empty() {
-            self.te.draw(cv, ui, size, tx, base, "Name, such as v1.2.0", TEXT_4(), maxw);
-        } else {
-            if f.name.all_selected() {
-                let w = self.te.measure(ui, size, f.name.text()).min(maxw);
-                let sel = Rect::new(tx as i32 - 2, nr.y + self.px(8.0), w as i32 + 4, nr.h - self.px(16.0));
-                cv.fill_round(sel, self.pf(3.0), BG_TEXT_SELECT());
-            }
-            self.te.draw(cv, ui, size, tx, base, f.name.text(), TEXT(), maxw);
-        }
-        if on {
-            let cx = tx + self.te.measure(ui, size, &f.name.text()[..f.name.cursor()]);
-            cv.fill(Rect::new(cx as i32 + 1, nr.y + self.px(9.0), caret_w, nr.h - self.px(18.0)), ACCENT());
-        }
+        self.paint_field(cv, nr, &f.name, "Name, such as v1.2.0", on);
+        let (tx, maxw) = (nr.x as f32 + self.pf(12.0), inner - self.pf(24.0));
         hits.push((nr, DHit::Field));
         // Message.
         let mr = Rect::new(nr.x, nr.bottom() + self.px(10.0), nr.w, self.px(112.0));

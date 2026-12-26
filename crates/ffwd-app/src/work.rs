@@ -129,6 +129,8 @@ pub enum Msg {
     CloneProgress(String),
     /// A clone or a new repository is ready (its folder), or why not.
     RepoReady(Result<PathBuf, String>),
+    /// A new worktree, to open in a tab.
+    WorktreeReady(PathBuf),
     /// Commits to push (ahead) and to pull (behind) the upstream.
     SyncMarks(Vec<ffwd_core::Oid>, Vec<ffwd_core::Oid>),
     /// A patch was made: copied (text) or saved (where), or why not.
@@ -269,8 +271,10 @@ pub enum RefOp {
     DeleteRemoteMany(String, Vec<String>, Vec<String>),
     /// Stash names (FF-38).
     StashDropMany(Vec<String>),
-    /// A linked worktree's path (FF-45).
-    WorktreeRemove(String),
+    /// folder, what it checks out (FF-45)
+    WorktreeAdd(String, ffwd_core::worktrees::Source),
+    /// A linked worktree's path, and its branch when that goes too.
+    WorktreeRemove(String, Option<String>),
     /// Apply a patch to the working tree; 3-way leaves conflict markers.
     ApplyPatch(String, bool),
     /// Check out a GitHub pull request (remote, number) as `pr/<n>`.
@@ -378,7 +382,8 @@ impl RefOp {
                 format!("Delete {} on {r}", ffwd_core::refops::count_refs(b.len(), t.len()))
             }
             RefOp::StashDropMany(v) => format!("Drop {} stashes", v.len()),
-            RefOp::WorktreeRemove(p) => format!("Remove the worktree {p}"),
+            RefOp::WorktreeAdd(p, _) => format!("Create the worktree {p}"),
+            RefOp::WorktreeRemove(p, _) => format!("Remove the worktree {p}"),
             RefOp::DeleteRemoteTag(r, t) => format!("Delete tag {t} on {r}"),
             RefOp::PushBranch(r, b) => format!("Push {b} to {r}"),
             RefOp::DeleteRemoteBranch(r, b) => format!("Delete {b} on {r}"),
@@ -432,7 +437,8 @@ impl RefOp {
             RefOp::DeleteMany(..) => "Deleting",
             RefOp::DeleteRemoteMany(..) => "Deleting on the remote",
             RefOp::StashDropMany(_) => "Dropping the stashes",
-            RefOp::WorktreeRemove(_) => "Removing the worktree",
+            RefOp::WorktreeAdd(..) => "Creating the worktree",
+            RefOp::WorktreeRemove(..) => "Removing the worktree",
             RefOp::DeleteRemoteTag(..) | RefOp::DeleteRemoteBranch(..) => "Deleting on the remote",
             RefOp::ApplyPatch(..) => "Applying the patch",
             RefOp::PrCheckout(..) => "Checking out the pull request",
@@ -479,6 +485,10 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
             _ => None,
         };
         // Changes in the way are a question, not a failure.
+        let ready = match (&res, &op) {
+            (Ok(_), RefOp::WorktreeAdd(p, _)) => Some(git.root.join(p.trim())),
+            _ => None,
+        };
         let inner = match op {
             RefOp::Aside(inner, _) => *inner,
             op => op,
@@ -486,6 +496,10 @@ pub fn refop(git: Git, op: RefOp, sink: &Sink) {
         match res {
             Err(OpError::InTheWay(w)) if inner.doing().is_some() => sink(Msg::InTheWay(Box::new(inner), w)),
             res => sink(Msg::RefOp(res, back.map(Box::new))),
+        }
+        // After the result: that closes the dialog in this tab.
+        if let Some(p) = ready {
+            sink(Msg::WorktreeReady(Git::discover(&p).map_or(p, |g| g.root)));
         }
         sink(Msg::InProgress(r::in_progress(&git)));
     });
@@ -551,7 +565,11 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         RefOp::DeleteMany(b, t, f) => r::delete_many(git, b, t, *f),
         RefOp::DeleteRemoteMany(rm, b, t) => r::delete_remote_many(git, rm, b, t),
         RefOp::StashDropMany(v) => ffwd_core::stash::drop_many(git, v),
-        RefOp::WorktreeRemove(p) => r::remove_worktree(git, p),
+        RefOp::WorktreeAdd(folder, source) => {
+            let p = ffwd_core::worktrees::add(git, folder, source)?;
+            Ok(format!("Created the worktree {}", p.display()))
+        }
+        RefOp::WorktreeRemove(p, b) => ffwd_core::worktrees::remove(git, p, b.as_deref()),
         RefOp::DeleteRemoteTag(rm, t) => r::delete_remote_tag(git, rm, t),
         RefOp::PushBranch(rm, b) => r::push_branch(git, rm, b),
         RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(git, rm, b),

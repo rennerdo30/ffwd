@@ -4,6 +4,9 @@
 
 - **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
 - **Several commits at once** in the history: pick them with `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or the right-click menu, then cherry-pick, revert, squash or drop them. Squash and drop open the interactive rebase with everything prepared.
+- **Create worktrees:** from a commit, a branch or a remote branch, or with "New worktree…" in the palette. The new worktree opens in its own tab. A branch that another worktree has checked out opens that worktree instead of failing.
+- **Remove a worktree with its branch**, and forget one whose folder is gone (it kept its branch from being checked out).
+- **Fix, removing the worktree you are in** deleted its files and then failed. It is no longer offered there. The question also says that ignored files, such as a local `.env`, are deleted with the folder.
 - **Tags with a message, and signed tags:** the dialog for a new tag has a message and a switch for signing (GPG or SSH, as your Git is set up). A tag's right-click menu shows its message, who made it and whether the signature is good.
 - **Fix, creating a tag never ended** when Git's `tag.gpgSign` was on: Git waited for an editor that nobody could see. Git commands that ffwd starts no longer open one.
 - **Cherry-pick and revert merge commits:** ffwd asks which side is meant. Commits that the branch has already are skipped instead of stopping halfway.

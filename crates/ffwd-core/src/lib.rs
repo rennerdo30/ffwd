@@ -30,6 +30,7 @@ pub mod tags;
 pub mod tools;
 pub mod undo;
 pub mod web;
+pub mod worktrees;
 
 pub use git::{Git, GitError};
 pub use graph::{Graph, GraphRow, Seg};
