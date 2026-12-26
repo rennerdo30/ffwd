@@ -1710,7 +1710,7 @@ impl Ui {
     }
 
     /// A checkbox with its label; returns its whole hit area.
-    fn checkbox(&mut self, cv: &mut Canvas, x: i32, y: i32, label: &str, on: bool, hot: bool) -> Rect {
+    pub(super) fn checkbox(&mut self, cv: &mut Canvas, x: i32, y: i32, label: &str, on: bool, hot: bool) -> Rect {
         let ui = self.f.ui;
         let tw = self.te.measure(ui, self.pf(12.5), label);
         let r = Rect::new(x, y, self.px(34.0) + tw as i32, self.px(30.0));

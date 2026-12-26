@@ -409,7 +409,6 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::Ask(a) => a.choices.first().and_then(|c| op(&c.1)),
         M::Name(n) => Some(match n {
             N::CreateBranch { .. } => Glyph::Branch,
-            N::CreateTag { .. } => Glyph::Tag,
             N::StashSave | N::StashFiles { .. } => Glyph::Stash,
             N::AddRemoteUrl | N::AddRemoteName { .. } | N::AddSubmoduleUrl | N::AddSubmodulePath { .. } => Glyph::Plus,
             N::RemoteUrl { .. } | N::SetUpstream { .. } => Glyph::Link,
@@ -423,6 +422,7 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::Copy(_) => Some(Glyph::Copy),
         M::RebaseFrom(_) | M::Together(_, ffwd_core::rebase::Together::Squash) => Some(Glyph::Plan),
         M::Together(..) => Some(Glyph::Trash),
+        M::NewTag(_) | M::ShowTag(_) => Some(Glyph::Tag),
         M::PickCommits(v) if v.is_empty() => Some(Glyph::Close),
         M::PickCommits(_) => Some(Glyph::Check),
         M::OpenSubmodule(_) => Some(Glyph::Submodule),

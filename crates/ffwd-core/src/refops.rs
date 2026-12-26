@@ -168,19 +168,6 @@ pub fn delete_branch(git: &Git, name: &str, force: bool) -> R {
     }
 }
 
-pub fn create_tag(git: &Git, name: &str, at: &str, message: Option<&str>) -> R {
-    let name = name.trim();
-    check_tag_name(git, name).map_err(OpError::Failed)?;
-    if exists(git, &format!("refs/tags/{name}")) {
-        return Err(OpError::Failed(format!("a tag named {name} already exists")));
-    }
-    match message.map(str::trim).filter(|m| !m.is_empty()) {
-        Some(m) => run(git, &["tag", "-a", name, "-m", m, at])?,
-        None => run(git, &["tag", name, at])?,
-    };
-    Ok(format!("Tagged {} as {name}", short(git, at)))
-}
-
 pub fn delete_tag(git: &Git, name: &str) -> R {
     let tip = run(git, &["rev-parse", "--verify", &format!("refs/tags/{name}")])?;
     run(git, &["tag", "-d", name])?;
@@ -582,7 +569,7 @@ mod tests {
         rename_branch(&g, "feat/x", "feat/y").unwrap();
         let msg = delete_branch(&g, "feat/y", true).unwrap();
         assert!(msg.contains("git branch feat/y "), "{msg}");
-        create_tag(&g, "v1", "HEAD", Some("first release")).unwrap();
+        crate::tags::create(&g, "v1", "HEAD", "first release", false).unwrap();
         let kind = String::from_utf8(g.output(&["cat-file", "-t", "v1"]).unwrap()).unwrap();
         assert_eq!(kind.trim(), "tag", "a message makes an annotated tag");
         assert!(delete_tag(&g, "v1").unwrap().contains("git tag v1 "));
@@ -800,7 +787,7 @@ mod tests {
             .unwrap();
         g.output(&["remote", "add", "origin", &hub.to_string_lossy()]).unwrap();
         let on_hub = |r: &str| Git { root: hub.clone() }.output(&["rev-parse", "--verify", "--quiet", r]).is_ok();
-        create_tag(&g, "v1", "HEAD", None).unwrap();
+        crate::tags::create(&g, "v1", "HEAD", "", false).unwrap();
         push_tag(&g, "origin", "v1").unwrap();
         assert!(on_hub("refs/tags/v1"));
         create_branch(&g, "topic", "HEAD", false).unwrap();
@@ -857,7 +844,7 @@ mod tests {
         commit(&dir, &g, "w.txt", "w", "wip");
         g.output(&["checkout", "-q", "main"]).unwrap();
         for t in ["v1", "v2"] {
-            create_tag(&g, t, "HEAD", None).unwrap();
+            crate::tags::create(&g, t, "HEAD", "", false).unwrap();
         }
         let m = push_many(&g, "origin", &s(&["a", "b"]), &s(&["v1", "v2"])).unwrap();
         assert_eq!(m, "Pushed 2 branches and 2 tags to origin");

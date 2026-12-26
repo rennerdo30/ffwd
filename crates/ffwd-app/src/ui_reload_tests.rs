@@ -162,7 +162,7 @@ fn a_search_and_the_reflog_survive() {
     }
     let found = |u: &Ui| u.r.search.as_ref().is_some_and(|s| s.done && s.rows.len() == 1);
     l.wait("the match", |u| found(u));
-    l.ui.run_refop(RefOp::CreateTag("v1".into(), "HEAD".into()));
+    l.ui.run_refop(RefOp::CreateTag("v1".into(), "HEAD".into(), String::new(), false));
     l.wait("the tag", |u| fresh(u) && u.r.side.iter().any(|i| i.key == "t:v1"));
     l.wait("the match again", |u| found(u));
 

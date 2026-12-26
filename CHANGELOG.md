@@ -4,6 +4,8 @@
 
 - **Several files at once** in Local Changes: `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or `Ctrl+A`, or the file's right-click menu. Then stage, unstage, discard or stash all of them.
 - **Several commits at once** in the history: pick them with `Ctrl+click`, `Shift+click`, `Shift+↑ ↓` or the right-click menu, then cherry-pick, revert, squash or drop them. Squash and drop open the interactive rebase with everything prepared.
+- **Tags with a message, and signed tags:** the dialog for a new tag has a message and a switch for signing (GPG or SSH, as your Git is set up). A tag's right-click menu shows its message, who made it and whether the signature is good.
+- **Fix, creating a tag never ended** when Git's `tag.gpgSign` was on: Git waited for an editor that nobody could see. Git commands that ffwd starts no longer open one.
 - **Cherry-pick and revert merge commits:** ffwd asks which side is meant. Commits that the branch has already are skipped instead of stopping halfway.
 - **Fix, rewording a commit deleted its description** in the interactive rebase: only the subject was kept. A single click on the commit's action was enough. If it happened to you: the old branch tip is under `refs/ffwd/backup/`.
 - **Fix, rewording after a conflict:** continuing the rebase failed with "could not read log file".

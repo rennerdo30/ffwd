@@ -158,6 +158,8 @@ impl Git {
         cmd.args(["-c", "color.ui=false", "-c", "core.quotepath=false", "-c", "log.showSignature=false"]);
         cmd.args(args).current_dir(&self.root).stdin(Stdio::null());
         cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
+        // Nobody would see an editor, and Git would wait for it forever.
+        cmd.env("GIT_EDITOR", "true").env("GIT_SEQUENCE_EDITOR", "true");
         if names_files(args) {
             cmd.env("GIT_LITERAL_PATHSPECS", "1");
         }

@@ -1667,6 +1667,7 @@ mod tests {
             ahead: 0,
             behind: 0,
             is_head: name == "main",
+            annotated: false,
             upstream_gone: false,
             time: 0,
         }

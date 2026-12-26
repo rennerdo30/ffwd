@@ -166,6 +166,10 @@ pub enum Msg {
     /// The operation stopped halfway; the changes from before it wait in
     /// this stash (its commit).
     StashWaits(String),
+    /// Whether the user's Git signs tags by default.
+    TagsSigned(bool),
+    /// What a tag says about itself; `None`: a lightweight one.
+    TagInfo(String, Result<Option<ffwd_core::tags::Info>, String>),
     /// What a forced push would replace (FF-71). `asked`: the user chose it;
     /// otherwise a normal push was refused.
     ForcePlan {
@@ -218,7 +222,8 @@ pub enum RefOp {
     SetUpstream(String, String),
     /// name, force
     DeleteBranch(String, bool),
-    CreateTag(String, String),
+    /// name, commit, message (empty: lightweight), sign it
+    CreateTag(String, String, String, bool),
     DeleteTag(String),
     Merge(String, ffwd_core::refops::MergeMode),
     Rebase(String),
@@ -343,7 +348,7 @@ impl RefOp {
             RefOp::UnsetUpstream(b) => format!("Stop {b} tracking its upstream"),
             RefOp::SetUpstream(b, u) => format!("Make {b} track {u}"),
             RefOp::DeleteBranch(n, _) => format!("Delete branch {n}"),
-            RefOp::CreateTag(n, _) => format!("Create tag {n}"),
+            RefOp::CreateTag(n, ..) => format!("Create tag {n}"),
             RefOp::DeleteTag(n) => format!("Delete tag {n}"),
             RefOp::Merge(w, _) => format!("Merge {w}"),
             RefOp::Rebase(o) => format!("Rebase onto {o}"),
@@ -516,7 +521,7 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         RefOp::UnsetUpstream(b) => r::unset_upstream(git, b),
         RefOp::SetUpstream(b, u) => r::set_upstream(git, b, u),
         RefOp::DeleteBranch(n, f) => r::delete_branch(git, n, *f),
-        RefOp::CreateTag(n, at) => r::create_tag(git, n, at, None),
+        RefOp::CreateTag(n, at, m, sign) => ffwd_core::tags::create(git, n, at, m, *sign),
         RefOp::DeleteTag(n) => r::delete_tag(git, n),
         RefOp::Merge(w, m) => r::merge(git, w, *m),
         RefOp::Rebase(o) => r::rebase(git, o),

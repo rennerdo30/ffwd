@@ -23,7 +23,6 @@ use ffwd_core::{Commit, Oid};
 /// Every built-in screen rendered by `--snapshot-ui`.
 pub const SCREENS: &[&str] = &[
     "history",
-    "history-several",
     "changes",
     "changes-picked",
     "changes-several",
@@ -34,9 +33,12 @@ pub const SCREENS: &[&str] = &[
     "agents",
     "palette",
     "dialog",
+    "dialog-tag",
     "activity",
     "reflog",
     "rebase",
+    // Last: it moves the selection away from the commit with details.
+    "history-several",
     "sheet",
 ];
 
@@ -91,6 +93,7 @@ pub fn populate(ui: &mut Ui) {
             ahead,
             behind,
             is_head: head,
+            annotated: kind == RefKind::Tag && name == "v0.2.0",
             time: now - mins * 60,
         };
 
@@ -528,6 +531,10 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         }
         "dialog" => {
             populate_dialog(ui);
+            Ok(false)
+        }
+        "dialog-tag" => {
+            ui.demo_tag_dialog(oid(1).to_string());
             Ok(false)
         }
         "activity" => {

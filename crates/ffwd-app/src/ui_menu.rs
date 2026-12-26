@@ -98,6 +98,10 @@ pub enum MenuAct {
     DiscardHunk(usize),
     /// The lines picked in the diff.
     DiscardLines,
+    /// A new tag at this commit: opens its dialog.
+    NewTag(String),
+    /// Show an annotated tag's message, tagger and signature.
+    ShowTag(String),
     /// Pick exactly these commits.
     PickCommits(Vec<ffwd_core::Oid>),
     /// Open the rebase plan with these commits squashed or dropped.
@@ -131,9 +135,6 @@ pub struct Menu {
 #[derive(Clone, Debug)]
 pub enum NameAct {
     CreateBranch {
-        at: String,
-    },
-    CreateTag {
         at: String,
     },
     Rename {
@@ -209,8 +210,15 @@ pub struct Ask {
 }
 
 pub enum DialogKind {
-    Name { act: NameAct, field: TextField, checkout: bool },
+    Name {
+        act: NameAct,
+        field: TextField,
+        checkout: bool,
+    },
+    /// A question; without choices it only tells something.
     Ask(Ask),
+    /// A new tag (ui_tagdialog.rs).
+    Tag(Box<super::tag_dialog::TagForm>),
 }
 
 pub struct Dialog {
@@ -226,6 +234,8 @@ pub struct Dialog {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DHit {
     Field,
+    /// The second, larger field.
+    Message,
     Toggle,
     Choice(usize),
     Cancel,
@@ -308,7 +318,7 @@ impl Ui {
         v.push(item(format!("Checkout {short} (detached)"), MenuAct::Run(RefOp::Checkout(sha.clone()))));
         v.push(sep());
         v.push(item("Create branch here…", MenuAct::Name(NameAct::CreateBranch { at: sha.clone() })));
-        v.push(item("Create tag here…", MenuAct::Name(NameAct::CreateTag { at: sha.clone() })));
+        v.push(item("Create tag here…", MenuAct::NewTag(sha.clone())));
         if let Some(h) = &head {
             let what = locals.first().cloned().unwrap_or_else(|| short.clone());
             let target = locals.first().cloned().unwrap_or_else(|| sha.clone());
@@ -748,6 +758,10 @@ impl Ui {
             v.push(item("Copy message", MenuAct::Copy(msg)));
         } else if let Some(name) = key.strip_prefix("t:") {
             v.push(item(format!("Checkout {name} (detached)"), MenuAct::Run(RefOp::Checkout(name.into()))));
+            // Only what was given a message has something to show.
+            if self.r.refs.refs.iter().any(|r| r.kind == RefKind::Tag && *r.name == *name && r.annotated) {
+                v.push(item(format!("Show the message of {name}"), MenuAct::ShowTag(name.into())));
+            }
             merge_rebase(&mut v, name);
             v.push(sep());
             v.push(item(
@@ -891,6 +905,8 @@ impl Ui {
             Some(MenuAct::Compare(a, b)) => self.start_compare(a, b),
             Some(MenuAct::StageToggle(_)) => self.toggle_selected_change(),
             Some(MenuAct::Discard) => self.discard_selected(),
+            Some(MenuAct::NewTag(at)) => self.open_tag_dialog(at),
+            Some(MenuAct::ShowTag(name)) => self.show_tag(name),
             Some(MenuAct::PickCommits(v)) => self.pick_commits(v),
             Some(MenuAct::Together(v, what)) => self.open_rebase_together(v, what),
             Some(MenuAct::PickFiles(v)) => self.pick_files(v),
@@ -1080,6 +1096,7 @@ impl Ui {
                 self.px(188.0 + rows * 18.0)
             }
             Some(DialogKind::Name { .. }) => self.px(210.0),
+            Some(DialogKind::Tag(_)) => self.px(super::tag_dialog::TAG_DIALOG_H),
             // Title, text, room for an error, buttons.
             _ => {
                 let rows = self.dialog.as_ref().map_or(0, |d| d.rows) as f32;
@@ -1093,6 +1110,11 @@ impl Ui {
         let Some(d) = &mut self.dialog else { return };
         if d.busy {
             return;
+        }
+        match &d.kind {
+            DialogKind::Tag(_) => return self.tag_confirm(),
+            DialogKind::Ask(a) if a.choices.is_empty() => return self.close_dialog(),
+            _ => {}
         }
         // Adding a submodule asks for the URL, then the folder; then, when
         // the URL can be relative to this repository's remote, maybe asks.
@@ -1183,11 +1205,11 @@ impl Ui {
             return;
         }
         let op = match &d.kind {
+            DialogKind::Tag(_) => unreachable!("handled above"),
             DialogKind::Ask(a) => a.choices.get(choice).map(|c| c.1.clone()),
             DialogKind::Name { act, field, checkout } => {
                 let n = field.text().trim().to_string();
-                let ref_name =
-                    matches!(act, NameAct::CreateBranch { .. } | NameAct::CreateTag { .. } | NameAct::Rename { .. });
+                let ref_name = matches!(act, NameAct::CreateBranch { .. } | NameAct::Rename { .. });
                 if n.is_empty() && !matches!(act, NameAct::StashSave | NameAct::StashFiles { .. }) {
                     d.error = Some("Type a name first.".into());
                     None
@@ -1202,7 +1224,6 @@ impl Ui {
                 } else {
                     Some(match act {
                         NameAct::CreateBranch { at } => RefOp::CreateBranch(n, at.clone(), *checkout),
-                        NameAct::CreateTag { at } => RefOp::CreateTag(n, at.clone()),
                         NameAct::Rename { old } => RefOp::Rename(old.clone(), n),
                         NameAct::StashSave => RefOp::StashSave(
                             n,
@@ -1240,10 +1261,13 @@ impl Ui {
     }
 
     pub(super) fn dialog_key(&mut self, k: Key) {
+        if self.dialog.as_ref().is_some_and(super::tag_dialog::is_tag) {
+            return self.tag_key(k);
+        }
         let Some(d) = &mut self.dialog else { return };
         let n = match &d.kind {
-            DialogKind::Ask(a) => a.choices.len(),
-            DialogKind::Name { .. } => 1,
+            DialogKind::Ask(a) => a.choices.len().max(1),
+            DialogKind::Name { .. } | DialogKind::Tag(_) => 1,
         };
         match (&mut d.kind, k) {
             (_, Key::Esc) => return self.close_dialog(),
@@ -1257,8 +1281,7 @@ impl Ui {
                 *checkout = !*checkout
             }
             (DialogKind::Name { field, act, .. }, k) => {
-                let ref_name =
-                    matches!(act, NameAct::CreateBranch { .. } | NameAct::CreateTag { .. } | NameAct::Rename { .. });
+                let ref_name = matches!(act, NameAct::CreateBranch { .. } | NameAct::Rename { .. });
                 match k {
                     // Branch and tag names can't hold spaces: type "-" (FF-36).
                     Key::Char(' ') if ref_name => field.insert("-"),
@@ -1304,6 +1327,7 @@ impl Ui {
         match hit {
             Some(DHit::Choice(i)) => self.dialog_confirm(i),
             Some(DHit::Cancel) => self.close_dialog(),
+            Some(h) if self.dialog.as_ref().is_some_and(super::tag_dialog::is_tag) => self.tag_click(h),
             Some(DHit::Toggle) => {
                 if let Some(Dialog { kind: DialogKind::Name { checkout, .. }, .. }) = &mut self.dialog {
                     *checkout = !*checkout;
@@ -2082,9 +2106,9 @@ impl Ui {
         let mut hits = Vec::new();
         let (title, text) = match &d.kind {
             DialogKind::Ask(a) => (a.title.clone(), a.text.clone()),
+            DialogKind::Tag(f) => (format!("New tag at {}", short_ref(&f.at)), String::new()),
             DialogKind::Name { act, .. } => match act {
                 NameAct::CreateBranch { at } => (format!("New branch at {}", short_ref(at)), String::new()),
-                NameAct::CreateTag { at } => (format!("New tag at {}", short_ref(at)), String::new()),
                 NameAct::Rename { old } => (format!("Rename {old}"), String::new()),
                 NameAct::StashSave => (
                     "Stash the working changes".to_string(),
@@ -2146,6 +2170,9 @@ impl Ui {
                 y += self.pf(10.0);
             }
         }
+        if let DialogKind::Tag(f) = &d.kind {
+            self.paint_tag_form(cv, f, x0, y, inner, &mut hits);
+        }
         if let DialogKind::Name { field, checkout, act } = &d.kind {
             let f = Rect::new(x0 as i32, y as i32 - self.px(12.0), inner as i32, self.px(36.0));
             cv.round_border(f, self.pf(7.0), ACCENT(), BG_INPUT());
@@ -2153,7 +2180,6 @@ impl Ui {
             let tx = f.x as f32 + self.pf(12.0);
             if field.text().is_empty() {
                 let ph = match act {
-                    NameAct::CreateTag { .. } => "v1.2.0",
                     NameAct::StashSave | NameAct::StashFiles { .. } => "Message (optional)",
                     NameAct::StashRename { .. } => "Stash message",
                     NameAct::AddRemoteUrl | NameAct::RemoteUrl { .. } => "https://github.com/owner/repo.git",
@@ -2209,10 +2235,10 @@ impl Ui {
         // Buttons, right to left: Cancel, then the choices.
         let choices: Vec<(String, bool)> = match &d.kind {
             DialogKind::Ask(a) => a.choices.iter().map(|c| (c.0.clone(), c.2)).collect(),
+            DialogKind::Tag(_) => vec![("Create tag".into(), false)],
             DialogKind::Name { act, .. } => vec![(
                 match act {
                     NameAct::CreateBranch { .. } => "Create branch".into(),
-                    NameAct::CreateTag { .. } => "Create tag".into(),
                     NameAct::Rename { .. } | NameAct::StashRename { .. } => "Rename".into(),
                     NameAct::StashSave | NameAct::StashFiles { .. } => "Stash".into(),
                     NameAct::AddRemoteUrl => "Next".into(),
@@ -2235,7 +2261,10 @@ impl Ui {
         let by = r.bottom() - self.px(48.0);
         let bh = self.px(32.0);
         let mut bx = r.right() - pad;
-        let cw = (self.te.measure(semi, self.pf(12.5), "Cancel") + self.pf(28.0)) as i32;
+        // Nothing to choose: it only tells something.
+        let told = choices.is_empty();
+        let out = if told { "Close" } else { "Cancel" };
+        let cw = (self.te.measure(semi, self.pf(12.5), out) + self.pf(28.0)) as i32;
         let cancel = Rect::new(bx - cw, by, cw, bh);
         let (bg, border) = self.control_colors(Hot::Dialog(hits.len()), BG_BAR(), BORDER());
         cv.round_border(cancel, self.pf(7.0), border, bg);
@@ -2245,7 +2274,7 @@ impl Ui {
             self.pf(12.5),
             cancel.x as f32 + self.pf(14.0),
             (by as f32 + self.pf(21.0)).round(),
-            "Cancel",
+            out,
             TEXT_2(),
             cw as f32,
         );
@@ -2279,8 +2308,12 @@ impl Ui {
         }
         // The longest hint that fits beside the buttons, never a cut one.
         let room = (bx - x0 as i32) as f32 - self.pf(8.0);
-        let hints = ["Enter runs the highlighted button · Esc cancels", "Enter confirms · Esc cancels", "Esc cancels"];
-        if let Some(hint) = hints.into_iter().find(|h| self.te.measure(ui, self.pf(11.0), h) <= room) {
+        let hints: &[&str] = match &d.kind {
+            DialogKind::Tag(_) => &["Ctrl+Enter creates it · Tab: next field · Esc cancels", "Ctrl+Enter creates it"],
+            _ if told => &["Esc closes"],
+            _ => &["Enter runs the highlighted button · Esc cancels", "Enter confirms · Esc cancels", "Esc cancels"],
+        };
+        if let Some(hint) = hints.iter().find(|h| self.te.measure(ui, self.pf(11.0), h) <= room) {
             self.te.draw(cv, ui, self.pf(11.0), x0, (by as f32 + self.pf(21.0)).round(), hint, TEXT_4(), room);
         }
         cv.set_clip(old);
