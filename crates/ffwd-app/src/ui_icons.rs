@@ -425,6 +425,8 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
         M::Together(..) => Some(Glyph::Trash),
         M::NewTag(_) | M::ShowTag(_) => Some(Glyph::Tag),
         M::NewWorktree(_) => Some(Glyph::Folder),
+        M::Browse(p) if p.at.is_some() && p.tab == super::files_view::FTab::History => Some(Glyph::Clock),
+        M::Browse(_) => Some(Glyph::Text),
         M::PickCommits(v) if v.is_empty() => Some(Glyph::Close),
         M::PickCommits(_) => Some(Glyph::Check),
         M::OpenSubmodule(_) => Some(Glyph::Submodule),

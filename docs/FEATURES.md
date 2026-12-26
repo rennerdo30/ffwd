@@ -183,13 +183,13 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 
 | Feature | ffwd | Notes |
 |---|---|---|
-| File tree at any commit, with line numbers, image and LFS previews | Partial | The working tree with change marks, a filter, line numbers and syntax colours is built; other commits, images and LFS come later |
+| File tree at any commit, with line numbers, image and LFS previews | Partial | The working tree (with change marks) and any commit, with a filter, line numbers and syntax colours; images and LFS come later |
 | Save a commit's files to disk; drag files to other apps | M2 | |
 | File history (follows renames), by file name from Quick Launch | Partial | The Files view's History tab follows renames; Quick Launch comes later |
 | Directory history | M2 | |
 | History for the selected code | M2 | |
 | Timeline in the history window | M2 | |
-| Blame with a timeline, back and forward | Partial | Blame per line with commit bands; timeline and back and forward come later |
+| Blame with a timeline, back and forward | Partial | Blame per line with commit bands, at any commit. From a line to the blame before that change, through renames; back and forward. A timeline comes later |
 | Reflog: show and recover lost commits | **Built** | Reflog view (sidebar, palette): entries on no branch are marked “lost”; Create branch here, Check out, Reset to here, Show in history, Copy SHA |
 
 ## 12. Repositories, tabs and workspaces (FF-44)

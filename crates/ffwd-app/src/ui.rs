@@ -41,6 +41,8 @@ mod ai_view;
 pub use ai_view::Prepared as AiPrepared;
 #[path = "ui_filepick.rs"]
 mod file_pick;
+#[path = "ui_filesat.rs"]
+mod files_at;
 #[path = "ui_files.rs"]
 mod files_view;
 #[path = "ui_rebase.rs"]
@@ -1898,7 +1900,7 @@ impl Ui {
                 self.damage.rects.push(self.lay.list);
             }
             Msg::RebasePlan(r) => self.on_rebase_plan(r),
-            Msg::FilesTree(r) => self.on_files_tree(r),
+            Msg::FilesTree(at, r) => self.on_files_tree(at, r),
             Msg::FileContent { seq, result } => self.on_file_content(seq, result),
             Msg::FileBlame { seq, result } => self.on_file_blame(seq, result),
             Msg::FileHistory { seq, result } => self.on_file_history(seq, result),
@@ -1945,6 +1947,7 @@ impl Ui {
         self.r.activity_view = false;
         self.r.reflog_view = false;
         self.r.rebase = None;
+        self.r.files = files_view::Files::default();
         self.clear_commit_picks();
         self.r.search = None;
         self.diff_find = None;
@@ -5540,6 +5543,9 @@ mod discard_tests;
 #[cfg(test)]
 #[path = "ui_filepick_tests.rs"]
 mod file_pick_tests;
+#[cfg(test)]
+#[path = "ui_files_tests.rs"]
+mod files_tests;
 #[cfg(test)]
 #[path = "ui_reload_tests.rs"]
 mod reload_tests;

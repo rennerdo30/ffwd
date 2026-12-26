@@ -90,7 +90,7 @@ impl Ui {
         }
         if self.r.files_view {
             let f = self.files_layout();
-            v.push((Split::FilesTree, Rect::new(f.tree.right(), f.area.y, 1, f.area.h)));
+            v.push((Split::FilesTree, Rect::new(f.tree.right(), f.filter.y, 1, f.filter.h + f.tree.h)));
             return v;
         }
         if self.r.activity_view || self.r.reflog_view || self.diff_max {

@@ -298,7 +298,12 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - **Content:** line numbers and syntax colours.
   - **Blame:** per line, the commit that last changed it. Each commit run gets a band with SHA, author and age on its first line and the subject on its second.
   - **History:** the commits that changed the file, following renames. `Enter` or a double click shows the commit in the history.
-- **Keys:** `↑`/`↓` move; `→`/`←` open and close folders (`←` on a file goes to its folder); `Enter` opens; `Tab` switches between tree and pane; `c`, `b`, `h` (or `1`, `2`, `3`) pick the tab.
+- **At an older commit:** "Browse the files at <sha>" in a commit's menu, or "Show the file", "Blame it" and "Its history" at this commit in the menu of a file: in a commit's file list, in the tree, and on a row of the History tab, which knows the name the file had then.
+  - A strip across the top names the commit, with **Back to the working tree**. The sidebar's **Files** leads there, too.
+  - **Blame:** a click on the commit beside a line opens its menu: **Blame before this change** (the parent commit, under the file's name there, at about the same line), the file at that commit, the commit in the history, its SHA and subject.
+  - **Back and forward** through the places looked at: the arrows at the right end of the tabs, shown when there is somewhere to go, or `Backspace` or `[` and `]`.
+- **The working tree moves on:** an open file is read again when the window gets the focus back and after every operation, together with its blame or history. The old text stays until the new one is there, at the same place.
+- **Keys:** `↑`/`↓` move; `→`/`←` open and close folders (`←` on a file goes to its folder); `Enter` opens; `Tab` switches between tree and pane; `c`, `b`, `h` (or `1`, `2`, `3`) pick the tab; `[` and `]` go back and forward.
 - **Speed:** the tree, content, blame and history load on workers. Content stops at 4 MB, the tree at 300,000 files, and only visible rows paint.
 
 ## Conflicts (FF-42)
