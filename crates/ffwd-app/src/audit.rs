@@ -141,9 +141,44 @@ pub fn check_contrast() -> Vec<ContrastCheck> {
         .collect()
 }
 
+/// Click targets that the window cuts, and those of a dialog that the dialog
+/// cuts (it clips what it paints). A list may end in half a row.
+pub fn outside(ui: &Ui) -> Vec<(&'static str, Rect)> {
+    let window = Rect::new(0, 0, ui.w as i32, ui.h as i32);
+    let cut = |r: &Rect| {
+        let seen = r.intersect(window);
+        seen.w < r.w || seen.h == 0
+    };
+    let panes = ui.audit_panes();
+    let views = ["changes_hit", "files"];
+    // Under the edge of the pane beside it.
+    let astray = |r: &Rect| !panes.iter().any(|p| p.x <= r.x && r.right() <= p.right() && p.intersect(*r).h > 0);
+    let hits = ui.audit_hit_rects().into_iter().filter(|(what, r)| cut(r) || (views.contains(what) && astray(r)));
+    hits.chain(ui.dialog_hits_outside().into_iter().map(|r| ("dialog", r))).collect()
+}
+
+/// A click target: what it is, and where.
+pub type Target = (&'static str, Rect);
+
+/// Click targets that cover a part of each other: which, and how much. A
+/// button inside a row is fine when it comes first: the first one wins.
+pub fn overlaps(ui: &Ui) -> Vec<(Target, Target, u64)> {
+    let hits = ui.audit_hit_rects();
+    let mut out = Vec::new();
+    for (i, a) in hits.iter().enumerate() {
+        for b in &hits[i + 1..] {
+            let common = a.1.intersect(b.1);
+            let area = common.area();
+            if area > 4 && common != a.1 {
+                out.push((*a, *b, area));
+            }
+        }
+    }
+    out
+}
+
 /// Runs the full audit on `ui` (assumes `ui.paint` has just rendered into `px`).
 pub fn run(ui: &mut Ui, screen: &str, px: &[u32], paint_ms: f64, check_partial: bool) -> AuditReport {
-    let bounds = Rect::new(0, 0, ui.w as i32, ui.h as i32);
     let ellipsis_count = ui.te.ellipsis_count();
 
     let contrast_failures: Vec<ContrastCheck> = check_contrast().into_iter().filter(|c| !c.pass).collect();
@@ -167,27 +202,10 @@ pub fn run(ui: &mut Ui, screen: &str, px: &[u32], paint_ms: f64, check_partial: 
         }
     }
 
-    // Active clickable hit rectangles: check out-of-bounds and overlaps.
-    let hits = ui.audit_hit_rects();
-    let mut out_of_bounds_hits = Vec::new();
-    let mut hit_overlaps = Vec::new();
-    for &(name, r) in &hits {
-        if !r.is_empty()
-            && (r.x < bounds.x || r.y < bounds.y || r.right() > bounds.right() || r.bottom() > bounds.bottom())
-        {
-            out_of_bounds_hits.push((name, r));
-        }
-    }
-    // A dialog clips what it paints: its controls have to be inside, too.
-    out_of_bounds_hits.extend(ui.dialog_hits_outside().into_iter().map(|r| ("dialog", r)));
-    for i in 0..hits.len() {
-        for j in (i + 1)..hits.len() {
-            let area = hits[i].1.intersect(hits[j].1).area();
-            if area > 4 {
-                hit_overlaps.push(OverlapIssue { a: hits[i].0, b: hits[j].0, area_px: area });
-            }
-        }
-    }
+    // Click targets: all inside the window, none on top of another.
+    let out_of_bounds_hits = outside(ui);
+    let hit_overlaps =
+        overlaps(ui).into_iter().map(|(a, b, area_px)| OverlapIssue { a: a.0, b: b.0, area_px }).collect();
 
     // Optional partial-paint parity check (moves selection down 1 row in History).
     let (partial_paint_ok, partial_mismatch_px) = if check_partial && screen == "history" && ui.r.commits.len() > 1 {

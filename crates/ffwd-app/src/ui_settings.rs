@@ -1538,7 +1538,16 @@ impl Ui {
         let nav = Rect::new(r.x, r.y, self.settings_nav_w(), r.h);
         cv.fill(nav, BG_SIDEBAR());
         cv.fill(Rect::new(nav.right() - 1, nav.y, 1, nav.h), BORDER_SOFT());
-        let mut y = nav.y + self.px(20.0);
+        // In a low window the sections move with the chosen one: a click on
+        // the last one in sight brings the next ones up.
+        let (step, group) = (self.px(34.0), self.px(24.0));
+        let all_h = self.px(20.0 + 40.0) + SECTIONS.len() as i32 * step + GROUPS.len() as i32 * (group + self.px(14.0));
+        let below = (all_h - nav.h).max(0);
+        let at = GROUPS.iter().position(|g| view.section < g.2).unwrap_or(0) as i32;
+        let chosen = self.px(60.0) + view.section as i32 * step + (at + 1) * group + at * self.px(14.0);
+        let up = (chosen + step / 2 - nav.h / 2).clamp(0, below);
+        let in_nav = cv.set_clip(cv.clip().intersect(nav));
+        let mut y = nav.y + self.px(20.0) - up;
         let nx = nav.x + self.px(14.0);
         let searching = !view.search.text().trim().is_empty();
         let shown: Vec<usize> = visible.iter().map(|v| v.0).collect();
@@ -1627,21 +1636,19 @@ impl Ui {
                     color,
                     item.w as f32,
                 );
-                hits.push((item, SHit::Nav(si)));
-                y += self.px(34.0);
+                if item.intersect(nav).h > 0 {
+                    hits.push((item, SHit::Nav(si)));
+                }
+                y += step;
             }
         }
-        let ver = format!("ffwd {}", env!("CARGO_PKG_VERSION"));
-        self.te.draw(
-            cv,
-            mono,
-            self.pf(11.0),
-            nx as f32 + self.pf(6.0),
-            (nav.bottom() - self.px(16.0)) as f32,
-            &ver,
-            TEXT_4(),
-            200.0,
-        );
+        cv.set_clip(in_nav);
+        // The version, where there is room for it (it is in About, too).
+        if y < nav.bottom() - self.px(34.0) && below == 0 {
+            let ver = format!("ffwd {}", env!("CARGO_PKG_VERSION"));
+            let vy = (nav.bottom() - self.px(16.0)) as f32;
+            self.te.draw(cv, mono, self.pf(11.0), nx as f32 + self.pf(6.0), vy, &ver, TEXT_4(), 200.0);
+        }
 
         // Header: search, the scope picker on agent pages, Done.
         let head = Rect::new(nav.right(), r.y, r.w - nav.w, self.px(64.0));

@@ -125,6 +125,9 @@ impl AgentView {
     }
 }
 
+/// Room for the name of the agent's tool, before its neighbour gets shorter.
+const TOOL_MIN: f32 = 120.0;
+
 impl Ui {
     /// The agent settings of the active tab: its repository's overrides
     /// first, then the global values.
@@ -994,7 +997,7 @@ impl Ui {
         let (cbg, cborder) = self.control_colors(Hot::Agent(hits.len()), BG_PANEL(), BORDER_SOFT());
         cv.round_border(cr, self.pf(7.0), cborder, cbg);
         cv.fill_circle(cr.x as f32 + self.pf(16.0), cr.y as f32 + cr.h as f32 / 2.0, self.pf(4.0), dot);
-        self.te.draw(cv, ui, self.pf(12.5), cr.x as f32 + self.pf(28.0), db, &chip, chip_fg, cw as f32 - self.pf(44.0));
+        self.te.draw(cv, ui, self.pf(12.5), cr.x as f32 + self.pf(28.0), db, &chip, chip_fg, cw as f32 - self.pf(56.0));
         self.glyph(
             cv,
             Glyph::Gear,
@@ -1059,7 +1062,16 @@ impl Ui {
         let by = fr.bottom() + self.px(12.0);
         let bh = self.px(32.0);
         let tl = view.tool.and_then(ffwd_agent::presets::find).map_or(tool_name.clone(), |p| p.name.to_string());
-        let tw = ((self.te.measure(semi, self.pf(12.5), &tl) + self.pf(52.0)) as i32).min(comp.w - self.px(220.0));
+        // In a narrow rail the terminal's button is its icon only: the tool's
+        // name says more.
+        let (ol, sl) = ("Terminal", "Start");
+        let sw = (self.te.measure(semi, self.pf(12.5), sl) + self.pf(40.0)) as i32;
+        let ow = (self.te.measure(semi, self.pf(12.5), ol) + self.pf(40.0)) as i32;
+        let tool_w = (self.te.measure(semi, self.pf(12.5), &tl) + self.pf(52.0)) as i32;
+        let gaps = self.px(16.0);
+        let icon_only = tool_w.min(self.px(TOOL_MIN)) + ow + sw + gaps > fr.w;
+        let ow = if icon_only { self.px(30.0) } else { ow };
+        let tw = tool_w.min(fr.w - ow - sw - gaps);
         let tr = Rect::new(fr.x, by, tw, bh);
         let tbg = if self.is_hot(Hot::Agent(hits.len())) { CONTROL_HOVER() } else { BG_INPUT() };
         cv.fill_round(tr, self.pf(6.0), tbg);
@@ -1085,16 +1097,12 @@ impl Ui {
         self.chevron_small(cv, tr.right() as f32 - self.pf(13.0), tr.y as f32 + tr.h as f32 / 2.0, TEXT_3());
         hits.push((tr, Hit::Tool));
         let can = !view.input.text().trim().is_empty() && refusal.is_none();
-        let sl = "Start";
-        let sw = (self.te.measure(semi, self.pf(12.5), sl) + self.pf(40.0)) as i32;
         let sr = Rect::new(fr.right() - sw, by, sw, bh);
         let (sbg, sfg) = self.primary_colors(Hot::Agent(hits.len()), can);
         cv.fill_round(sr, self.pf(6.0), sbg);
         self.te.draw(cv, semi, self.pf(12.5), sr.x as f32 + self.pf(14.0), tb, sl, sfg, sw as f32);
         self.play(cv, sr.right() as f32 - self.pf(15.0), sr.y as f32 + sr.h as f32 / 2.0, sfg);
         hits.push((sr, Hit::Start));
-        let ol = "Terminal";
-        let ow = (self.te.measure(semi, self.pf(12.5), ol) + self.pf(40.0)) as i32;
         let orr = Rect::new(sr.x - self.px(8.0) - ow, by, ow, bh);
         let obg = if self.is_hot(Hot::Agent(hits.len())) { CONTROL_HOVER() } else { BG_INPUT() };
         cv.fill_round(orr, self.pf(6.0), obg);
@@ -1106,7 +1114,9 @@ impl Ui {
             self.pf(5.5),
             TEXT_3(),
         );
-        self.te.draw(cv, semi, self.pf(12.5), orr.x as f32 + self.pf(28.0), tb, ol, TEXT_2(), ow as f32);
+        if !icon_only {
+            self.te.draw(cv, semi, self.pf(12.5), orr.x as f32 + self.pf(28.0), tb, ol, TEXT_2(), ow as f32);
+        }
         hits.push((orr, Hit::Terminal));
         let mut y = comp.bottom() + self.px(8.0);
         if let Some((ok, m)) = view.msg.clone() {
@@ -1324,9 +1334,14 @@ impl Ui {
                 ]
             };
             let mut bx = dx;
-            let by = yy as i32;
+            let mut by = yy as i32;
             for (k, (b, label, en)) in buttons.into_iter().enumerate() {
                 let primary = k == 0 && en && !matches!(b, Btn::Cancel);
+                let w = self.agent_btn_w(label);
+                if bx + w > dx + dw && bx > dx {
+                    bx = dx;
+                    by += self.px(42.0);
+                }
                 let danger = matches!(b, Btn::Discard | Btn::Cancel);
                 let br = self.agent_btn2(cv, bx, by, label, en, primary, danger, hits.len());
                 if en {
@@ -1628,7 +1643,7 @@ impl Ui {
         hit: usize,
     ) -> Rect {
         let semi = self.f.semi;
-        let w = (self.te.measure(semi, self.pf(12.5), label) + self.pf(28.0)) as i32;
+        let w = self.agent_btn_w(label);
         let r = Rect::new(x, y, w, self.px(34.0));
         let h = Hot::Agent(hit);
         let (border, bg, fg) = match (enabled, primary, danger) {
@@ -1647,6 +1662,10 @@ impl Ui {
         cv.round_border(r, self.pf(7.0), border, bg);
         self.te.draw(cv, semi, self.pf(12.5), x as f32 + self.pf(14.0), y as f32 + self.pf(21.5), label, fg, w as f32);
         r
+    }
+
+    fn agent_btn_w(&mut self, label: &str) -> i32 {
+        (self.te.measure(self.f.semi, self.pf(12.5), label) + self.pf(28.0)) as i32
     }
 
     /// Word-wraps `text` to `maxw` pixels.

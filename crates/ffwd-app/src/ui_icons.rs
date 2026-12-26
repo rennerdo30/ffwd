@@ -450,6 +450,8 @@ pub(super) fn for_act(act: &super::menu::MenuAct) -> Option<Glyph> {
             super::message::MessageAct::AddCoAuthor => Glyph::Plus,
             super::message::MessageAct::RemoveCoAuthor(_) => Glyph::Close,
             super::message::MessageAct::SignOff(_) => Glyph::Edit,
+            super::message::MessageAct::SkipHooks(_) => Glyph::Ignore,
+            super::message::MessageAct::PushAfter(_) => Glyph::Push,
         }),
         M::PickCommits(v) if v.is_empty() => Some(Glyph::Close),
         M::PickCommits(_) => Some(Glyph::Check),

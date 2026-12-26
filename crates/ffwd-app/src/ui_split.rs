@@ -59,7 +59,7 @@ impl Ui {
         self.state.get(s.key()).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && *v > 0.0)
     }
 
-    fn split_set(&mut self, s: Split, v: Option<f32>) {
+    pub(super) fn split_set(&mut self, s: Split, v: Option<f32>) {
         match v {
             Some(v) => self.state.set_string(s.key(), &format!("{v:.3}")),
             None => self.state.remove(s.key()),

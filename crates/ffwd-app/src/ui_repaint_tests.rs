@@ -135,7 +135,7 @@ fn messages() -> Vec<(&'static str, Apply)> {
     ]
 }
 
-fn demo_ui(style: &str) -> Option<Ui> {
+pub(super) fn demo_ui(style: &str) -> Option<Ui> {
     let mut te = TextEngine::new();
     let f = load_fonts(&mut te)?;
     let sinks: SinkFactory = Arc::new(|_| Arc::new(|_| {}));

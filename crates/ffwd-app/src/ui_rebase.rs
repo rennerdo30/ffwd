@@ -270,8 +270,8 @@ impl Ui {
     }
 
     pub(super) fn rebase_click(&mut self, x: i32, y: i32) {
-        let hit = match &self.r.rebase {
-            Some(RebaseState::Ready(p)) => p.hits.iter().find(|h| h.0.contains(x, y)).map(|h| h.1),
+        let hit = match (&self.r.rebase, self.rebase_hit_at(x, y)) {
+            (Some(RebaseState::Ready(p)), Some(i)) => p.hits.get(i).map(|h| h.1),
             _ => None,
         };
         let Some(p) = self.plan_mut() else { return };
@@ -306,9 +306,11 @@ impl Ui {
         self.damage.rects.push(r);
     }
 
+    /// The target under the pointer. The last one wins: a row's buttons are
+    /// painted after the row.
     pub(super) fn rebase_hit_at(&self, x: i32, y: i32) -> Option<usize> {
         match &self.r.rebase {
-            Some(RebaseState::Ready(p)) => p.hits.iter().position(|h| h.0.contains(x, y)),
+            Some(RebaseState::Ready(p)) => p.hits.iter().rposition(|h| h.0.contains(x, y)),
             _ => None,
         }
     }

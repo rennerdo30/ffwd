@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fix, the interactive rebase did not react to the mouse:** a click on a commit's action or on its arrows only selected the row, so the plan could only be changed by keyboard.
+- **Fix, small windows and large text:** the conflict resolver's buttons ran out of the window, the search field covered Stash and Fetch, the lower sections of Settings could not be reached, the tabs in Files were cut, and in a narrow column the **…** menu of the commit box was hidden. The same happened at 1280 x 800 with the text at 140 %.
+- **Fix, a long branch name** pushed the search field over the buttons beside it. It keeps its beginning and end now.
 - **Conflicts are said before they happen:** the merge and rebase dialogs show whether it will conflict, in which files and at which commit. A cherry-pick or revert that would stop asks first.
 - **Find the commit that broke something** (bisect): choose **Find what broke since this version…** in the menu of a commit that still works, then answer Good or Bad for each version ffwd checks out. The history marks your answers and dims what is ruled out.
 - **Fix, the Merge button was cut off** in the merge dialog.
@@ -31,7 +34,7 @@
 - **Tags with a message, and signed tags:** the dialog for a new tag has a message and a switch for signing (GPG or SSH, as your Git is set up). A tag's right-click menu shows its message, who made it and whether the signature is good.
 - **Fix, creating a tag never ended** when Git's `tag.gpgSign` was on: Git waited for an editor that nobody could see. Git commands that ffwd starts no longer open one.
 - **Cherry-pick and revert merge commits:** ffwd asks which side is meant. Commits that the branch has already are skipped instead of stopping halfway.
-- **Fix, rewording a commit deleted its description** in the interactive rebase: only the subject was kept. A single click on the commit's action was enough. If it happened to you: the old branch tip is under `refs/ffwd/backup/`.
+- **Fix, rewording a commit deleted its description** in the interactive rebase: only the subject was kept. Pressing `r` and `Enter` on a commit was enough. If it happened to you: the old branch tip is under `refs/ffwd/backup/`.
 - **Fix, rewording after a conflict:** continuing the rebase failed with "could not read log file".
 - **Stash only some files:** **Stash this file…** or **Stash n files…** in the right-click menu. The stash holds exactly these files, and everything else stays, also what is staged.
 - **Changes in the way of a checkout or pull:** ffwd names the files and offers to stash the changes, go ahead and put them back, staged ones as staged. Also for merge, rebase, cherry-pick and revert. Before, it only said that it failed.

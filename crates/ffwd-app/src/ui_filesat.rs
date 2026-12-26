@@ -111,6 +111,15 @@ impl Ui {
         }
     }
 
+    /// What back and forward take at the right end of the tabs.
+    pub(super) fn files_steps_w(&self, tabs: Rect) -> f32 {
+        let f = &self.r.files;
+        match (f.back.is_empty(), f.forward.is_empty()) {
+            (true, true) => self.pf(4.0),
+            _ => (self.px(12.0) + 2 * (tabs.h - self.px(10.0) + self.px(4.0))) as f32,
+        }
+    }
+
     /// Back and forward, at the right end of the tabs; each only when there
     /// is somewhere to go.
     pub(super) fn paint_files_steps(&mut self, cv: &mut Canvas, tabs: Rect, hits: &mut Vec<(Rect, FHit)>) {

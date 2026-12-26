@@ -24,6 +24,8 @@ pub enum MessageAct {
     AddCoAuthor,
     RemoveCoAuthor(String),
     SignOff(bool),
+    SkipHooks(bool),
+    PushAfter(bool),
 }
 
 /// The name in `Name <mail>`.
@@ -108,9 +110,15 @@ impl Ui {
             v.push(item(format!("Remove {}", name_of(p)), act(MessageAct::RemoveCoAuthor(p.clone()))));
         }
         v.push(sep());
-        let on = self.signs_off();
-        let label = if on { "✓ Sign off commits here" } else { "Sign off commits here" };
-        v.push(item(label, act(MessageAct::SignOff(!on))));
+        let toggles = [
+            ("Sign off commits here", self.signs_off(), MessageAct::SignOff as fn(bool) -> MessageAct),
+            ("Skip the hooks", c.skip_hooks, MessageAct::SkipHooks),
+            ("Push after the commit", self.push_after_commit(), MessageAct::PushAfter),
+        ];
+        for (label, on, to) in toggles {
+            let label = if on { format!("✓ {label}") } else { label.to_string() };
+            v.push(item(label, act(to(!on))));
+        }
         v
     }
 
@@ -120,6 +128,8 @@ impl Ui {
             MessageAct::Template => self.use_template(),
             MessageAct::AddCoAuthor => self.open_picker(PMode::People),
             MessageAct::RemoveCoAuthor(p) => self.r.changes.co_authors.retain(|c| *c != p),
+            MessageAct::SkipHooks(on) => self.r.changes.skip_hooks = on,
+            MessageAct::PushAfter(on) => self.set_push_after(on),
             MessageAct::SignOff(on) => {
                 // A rule of the project, so it is kept for this repository.
                 let value = if on { "true" } else { "false" };
@@ -130,6 +140,10 @@ impl Ui {
             }
         }
         self.message_chips_changed();
+    }
+
+    pub(super) fn set_push_after(&mut self, on: bool) {
+        self.settings.set_string("commit.push", if on { "true" } else { "false" });
     }
 
     /// The chips' row came or went: the lists above make room.

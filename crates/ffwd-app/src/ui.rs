@@ -396,6 +396,46 @@ const CMD_BISECT: &str = "Bisect: find the commit that broke something";
 const CMD_ADD_REMOTE: &str = "Add remote…";
 const CMD_CANCEL_OP: &str = "Cancel the running fetch, pull or push";
 
+/// A button of the toolbar. Without a glyph it is the AI button's sparkle.
+struct TopButton {
+    action: TopAction,
+    label: String,
+    /// The words it is as wide as: it must not change its size when the
+    /// pointer turns "Fetching…" into "Cancel".
+    room: String,
+    badge: Option<String>,
+    glyph: Option<Glyph>,
+    /// Its operation runs.
+    busy: bool,
+}
+
+/// Which toolbar buttons say what they do; the others are their icon.
+#[derive(Clone, Copy)]
+enum Labels {
+    All,
+    /// Only the one whose operation runs.
+    Running,
+    None,
+}
+
+impl Labels {
+    fn shows(self, b: &TopButton) -> bool {
+        match self {
+            Labels::All => true,
+            Labels::Running => b.busy,
+            Labels::None => false,
+        }
+    }
+}
+
+/// Between two toolbar buttons.
+const ACTION_GAP: f32 = 6.0;
+/// The search field: with its words, and as an icon only.
+const SEARCH_MIN: f32 = 160.0;
+const SEARCH_ICON: f32 = 32.0;
+/// What stays of a long branch name in the toolbar.
+const BRANCH_MIN: f32 = 110.0;
+
 /// The toolbar action of a fetch, pull or push button.
 fn op_action(op: Op) -> TopAction {
     match op.button() {
@@ -2048,29 +2088,55 @@ impl Ui {
 
     /// Demo / snapshot helper: returns active clickable hit rectangles for `--audit`.
     pub fn audit_hit_rects(&self) -> Vec<(&'static str, Rect)> {
-        let mut out = Vec::new();
-        for &(r, _) in &self.top_buttons {
-            out.push(("top_button", r));
+        fn named<T>(what: &'static str, hits: &[(Rect, T)]) -> Vec<(&'static str, Rect)> {
+            hits.iter().map(|h| (what, h.0)).collect()
         }
-        if !self.search_rect.is_empty() {
-            out.push(("top_search", self.search_rect));
+        let mut out = named("top_button", &self.top_buttons);
+        out.push(("top_search", self.search_rect));
+        if let Some(v) = &self.settings_view {
+            out.extend(named("settings", &v.hits));
+        } else if let Some(v) = &self.agent_view {
+            out.extend(named("agents", &v.hits));
+        } else if self.r.changes_view {
+            out.extend(named("changes_hit", &self.r.changes.hits));
+        } else if self.r.files_view {
+            out.extend(named("files", &self.r.files.hits));
+        } else if self.r.activity_view {
+            out.extend(named("activity", &self.activity.hits));
+        } else if self.r.reflog_view {
+            out.extend(named("reflog", &self.r.reflog.hits));
+        } else if let Some(rebase_view::RebaseState::Ready(p)) = &self.r.rebase {
+            // There the last one wins.
+            out.extend(named("rebase", &p.hits).into_iter().rev());
+        } else {
+            out.extend(named("diff_bar", &self.diff_bar_hits));
+            out.extend(named("bisect", &self.bisect_hits));
+            out.extend(self.compare_btns.iter().map(|b| ("compare", *b)));
+            out.push(("scope", self.scope_rect));
+            out.push(("head_find", self.head_find_rect));
         }
-        if self.settings_view.is_none() && self.agent_view.is_none() {
-            if self.r.changes_view {
-                for &(r, _) in &self.r.changes.hits {
-                    out.push(("changes_hit", r));
-                }
-            } else if !self.r.files_view && !self.r.activity_view && !self.r.reflog_view && self.r.rebase.is_none() {
-                for &(r, _) in &self.diff_bar_hits {
-                    out.push(("diff_bar", r));
-                }
-                out.extend(self.bisect_hits.iter().map(|h| ("bisect", h.0)));
-                if !self.head_find_rect.is_empty() {
-                    out.push(("head_find", self.head_find_rect));
-                }
-            }
-        }
+        out.push(("notice", self.notice_btn));
+        out.retain(|h| !h.1.is_empty());
         out
+    }
+
+    /// The panes side by side in the open view: a control of one must not run
+    /// into the other, where it could not be clicked (the audit).
+    pub fn audit_panes(&self) -> Vec<Rect> {
+        if self.settings_view.is_some() || self.agent_view.is_some() {
+            return Vec::new();
+        }
+        if self.r.changes_view {
+            let l = self.changes_layout();
+            vec![l.left, l.diff]
+        } else if self.r.files_view {
+            let l = self.files_layout();
+            let right = Rect::new(l.tabs.x, l.tabs.y, l.tabs.w, l.tabs.h + l.pane.h);
+            let left = Rect::new(l.filter.x, l.filter.y, l.filter.w, l.filter.h + l.tree.h);
+            vec![left, right, l.banner]
+        } else {
+            Vec::new()
+        }
     }
 
     /// Snapshots: apply `ui.theme` after changing it.
@@ -3707,7 +3773,26 @@ impl Ui {
             .as_deref()
             .unwrap_or(if self.r.git.is_some() { "detached" } else { "…" })
             .to_string();
-        let bw = self.te.measure(ui, self.pf(12.5), &branch) + self.pf(24.0);
+        let head = self.r.refs.refs.iter().find(|r| r.is_head);
+        let (ahead, behind) = head.map_or((0, 0), |h| (h.ahead, h.behind));
+        let right = if self.lay.caption.is_empty() { r.right() } else { self.lay.caption.x };
+        let actions = self.top_actions(ahead, behind);
+        // What does not fit gives way: first the labels of the buttons, then
+        // the middle of a long branch name, then the search field's text.
+        let (gap, least, icon) = (self.pf(16.0), self.pf(SEARCH_MIN), self.pf(SEARCH_ICON));
+        let free = right as f32 - self.pf(8.0 + 28.0 + 8.0) - x - 2.0 * gap;
+        let full = self.te.measure(ui, self.pf(12.5), &branch) + self.pf(24.0);
+        let mut labels = Labels::All;
+        if free - self.actions_w(&actions, labels) - full < least {
+            labels = Labels::Running;
+        }
+        if free - self.actions_w(&actions, labels) - full.min(self.pf(BRANCH_MIN)) < icon {
+            labels = Labels::None;
+        }
+        let free = free - self.actions_w(&actions, labels);
+        let bw = full.min((free - least).max(self.pf(BRANCH_MIN))).min((free - icon).max(self.pf(24.0)));
+        let (fs, most) = (self.pf(12.5), bw - self.pf(23.0));
+        let branch = fit_middle(&mut self.te, ui, fs, &branch, most);
         let pill = Rect::new(x as i32, (cy - self.pf(14.0)) as i32, bw as i32, self.px(28.0));
         if self.is_hot(Hot::Top(TopAction::Branch)) {
             let (pbg, _) = self.control_colors(Hot::Top(TopAction::Branch), BG_BAR(), BORDER());
@@ -3718,10 +3803,6 @@ impl Ui {
         let bfg = if self.is_hot(Hot::Top(TopAction::Branch)) { TEXT() } else { TEXT_2() };
         self.branch_icon(cv, pill.x as f32 + self.pf(10.0), cy, TEXT_3());
         self.te.draw(cv, ui, self.pf(12.5), pill.x as f32 + self.pf(19.0), base - self.pf(0.5), &branch, bfg, bw);
-        // Actions with ahead/behind from the current branch.
-        let head = self.r.refs.refs.iter().find(|r| r.is_head);
-        let (ahead, behind) = head.map_or((0, 0), |h| (h.ahead, h.behind));
-        let right = if self.lay.caption.is_empty() { r.right() } else { self.lay.caption.x };
         // Gear: settings.
         let gs = self.px(28.0);
         let gear = Rect::new((right as f32 - self.pf(8.0)) as i32 - gs, (cy - self.pf(14.0)) as i32, gs, gs);
@@ -3734,57 +3815,19 @@ impl Ui {
         buttons.push((gear, TopAction::Settings));
         let right = gear.x;
         let mut bx = right as f32 - self.pf(8.0);
-        let running = self.r.op;
-        let busy = running.map(Op::button);
-        let hot = self.hot;
-        let label = |op: Op, idle: &'static str| match busy {
-            // Hovering the running operation's button offers to cancel it.
-            Some(b) if b == op && hot == Some(Hot::Top(op_action(op))) => "Cancel".to_string(),
-            Some(b) if b == op => format!("{}…", running.unwrap_or(op).verb()),
-            _ => idle.to_string(),
-        };
         let (row_y, row_h) = ((cy - self.pf(14.0)) as i32, self.px(28.0));
-        let row = move |l: f32, r: f32| Rect::new(l as i32, row_y, (r - l) as i32, row_h);
-        let ai = self.button(cv, bx, cy, "AI", None, true, TopAction::Ai, None);
-        buttons.push((row(ai, bx), TopAction::Ai));
-        bx = ai - self.pf(6.0);
-        let push = self.button(
-            cv,
-            bx,
-            cy,
-            &label(Op::Push, "Push"),
-            (ahead > 0).then(|| format!("↑{ahead}")),
-            false,
-            TopAction::Push,
-            Some(Glyph::Push),
-        );
-        buttons.push((row(push, bx), TopAction::Push));
-        bx = push - self.pf(6.0);
-        let pull = self.button(
-            cv,
-            bx,
-            cy,
-            &label(Op::Pull, "Pull"),
-            (behind > 0).then(|| format!("↓{behind}")),
-            false,
-            TopAction::Pull,
-            Some(Glyph::Pull),
-        );
-        buttons.push((row(pull, bx), TopAction::Pull));
-        bx = pull - self.pf(6.0);
-        let fetch =
-            self.button(cv, bx, cy, &label(Op::Fetch, "Fetch"), None, false, TopAction::Fetch, Some(Glyph::Fetch));
-        buttons.push((row(fetch, bx), TopAction::Fetch));
-        bx = fetch - self.pf(6.0);
-        // Stash: the working changes, with a message (also Ctrl+Shift+S).
-        let stash = self.button(cv, bx, cy, "Stash", None, false, TopAction::Stash, Some(Glyph::Stash));
-        buttons.push((row(stash, bx), TopAction::Stash));
+        let mut stash = bx;
+        for a in &actions {
+            stash = self.button(cv, bx, cy, a, labels);
+            buttons.push((Rect::new(stash as i32, row_y, (bx - stash) as i32, row_h), a.action));
+            bx = stash - self.pf(ACTION_GAP);
+        }
         // Stash to the gear's right edge: the gear is a control too, not
         // part of the title bar's drag area (FF-29).
         controls.push((stash as i32, gear.right()));
         // Search / command field: borderless recessed well at rest, quiet border on hover, accent on focus.
         let (lo, hi) = (pill.right() + self.px(16.0), stash as i32 - self.px(16.0));
-        let sw = self.px(420.0).min(hi - lo).max(self.px(160.0));
+        let sw = self.px(420.0).min(hi - lo).max(self.px(SEARCH_ICON));
         let sx0 = ((r.w - sw) / 2).min(hi - sw).max(lo);
         let search = Rect::new(sx0, (cy - self.pf(14.0)) as i32, sw, self.px(28.0));
         let srad = self.pf(metrics().radius_md);
@@ -3804,27 +3847,19 @@ impl Ui {
             self.pf(1.3),
             TEXT_3(),
         );
-        self.te.draw(
-            cv,
-            ui,
-            self.pf(12.5),
-            sx + self.pf(18.0),
-            base - self.pf(0.3),
-            "Jump to branch, commit or command",
-            TEXT_3(),
-            sw as f32 - self.pf(86.0),
-        );
+        // The longest words that fit whole.
         let kw = self.te.measure(ui, self.pf(11.0), "Ctrl K");
-        self.te.draw(
-            cv,
-            ui,
-            self.pf(11.0),
-            search.right() as f32 - kw - self.pf(10.0),
-            base - self.pf(0.5),
-            "Ctrl K",
-            TEXT_3(),
-            kw + 2.0,
-        );
+        let room = sw as f32 - self.pf(42.0);
+        let keys = kw + self.pf(14.0);
+        let (fs, words) = (self.pf(12.5), ["Jump to branch, commit or command", "Jump to branch or commit", "Jump to"]);
+        let said = words.into_iter().find(|t| self.te.measure(ui, fs, t) + keys <= room);
+        if let Some(t) = said {
+            self.te.draw(cv, ui, fs, sx + self.pf(18.0), base - self.pf(0.3), t, TEXT_3(), room);
+        }
+        if kw <= room {
+            let kx = search.right() as f32 - kw - self.pf(10.0);
+            self.te.draw(cv, ui, self.pf(11.0), kx, base - self.pf(0.5), "Ctrl K", TEXT_3(), kw + 2.0);
+        }
         self.title_controls = controls;
         self.top_buttons = buttons;
         let _ = mono;
@@ -4150,25 +4185,48 @@ impl Ui {
 
     /// Right-aligned button ending at `right`; returns its left edge.
     #[allow(clippy::too_many_arguments)]
-    fn button(
-        &mut self,
-        cv: &mut Canvas,
-        right: f32,
-        cy: f32,
-        label: &str,
-        badge: Option<String>,
-        accent: bool,
-        action: TopAction,
-        glyph: Option<Glyph>,
-    ) -> f32 {
+    /// The toolbar's actions, from the right.
+    fn top_actions(&self, ahead: u32, behind: u32) -> [TopButton; 5] {
+        let running = self.r.op;
+        let busy = running.map(Op::button);
+        let make = |action, idle: &str, badge: Option<String>, glyph| {
+            let op = [Op::Fetch, Op::Pull, Op::Push].into_iter().find(|o| op_action(*o) == action);
+            let busy = op.is_some() && busy == op;
+            let room = running.filter(|_| busy).map_or(idle.to_string(), |r| format!("{}…", r.verb()));
+            // Hovering the running operation's button offers to cancel it.
+            let cancel = busy && self.hot == Some(Hot::Top(action));
+            let label = if cancel { "Cancel".to_string() } else { room.clone() };
+            TopButton { action, label, room, badge, glyph, busy }
+        };
+        [
+            make(TopAction::Ai, "AI", None, None),
+            make(TopAction::Push, "Push", (ahead > 0).then(|| format!("↑{ahead}")), Some(Glyph::Push)),
+            make(TopAction::Pull, "Pull", (behind > 0).then(|| format!("↓{behind}")), Some(Glyph::Pull)),
+            make(TopAction::Fetch, "Fetch", None, Some(Glyph::Fetch)),
+            // The working changes, with a message (also Ctrl+Shift+S).
+            make(TopAction::Stash, "Stash", None, Some(Glyph::Stash)),
+        ]
+    }
+
+    fn button_width(&mut self, b: &TopButton, labels: Labels) -> f32 {
         let ui = self.f.ui;
-        let size = self.pf(12.5);
-        let tw = self.te.measure(ui, size, label);
-        let bw_badge = badge.as_ref().map_or(0.0, |b| self.te.measure(ui, self.pf(11.5), b) + self.pf(7.0));
-        let icon = if accent || glyph.is_some() { self.pf(18.0) } else { 0.0 };
-        let w = tw + bw_badge + icon + self.pf(22.0);
+        let badge = b.badge.as_ref().map_or(0.0, |b| self.te.measure(ui, self.pf(11.5), b) + self.pf(7.0));
+        if !labels.shows(b) {
+            return self.pf(30.0) + badge;
+        }
+        self.te.measure(ui, self.pf(12.5), &b.room) + badge + self.pf(18.0 + 22.0)
+    }
+
+    fn actions_w(&mut self, actions: &[TopButton], labels: Labels) -> f32 {
+        actions.iter().map(|b| self.button_width(b, labels) + self.pf(ACTION_GAP)).sum::<f32>() - self.pf(ACTION_GAP)
+    }
+
+    /// Paints a toolbar button that ends at `right`; returns its left edge.
+    fn button(&mut self, cv: &mut Canvas, right: f32, cy: f32, b: &TopButton, labels: Labels) -> f32 {
+        let ui = self.f.ui;
+        let w = self.button_width(b, labels);
         let r = Rect::new((right - w) as i32, (cy - self.pf(14.0)) as i32, w as i32, self.px(28.0));
-        let h = Hot::Top(action);
+        let h = Hot::Top(b.action);
         // Quiet at rest: no box, just the icon and the label; the pointer
         // brings a soft fill (calm toolbar, FF-59).
         let hot = self.is_hot(h);
@@ -4176,20 +4234,23 @@ impl Ui {
             let (bg, _) = self.control_colors(h, BG_BAR(), BORDER());
             cv.fill_round(r, self.pf(metrics().radius_md), bg);
         }
-        let icon_c = if hot { TEXT() } else { TEXT_2() };
-        let fg = if hot { TEXT() } else { TEXT_2() };
-        if accent {
+        let fg = match (hot, b.busy) {
+            (true, _) => TEXT(),
+            (_, true) => ACCENT_FG(),
+            _ => TEXT_2(),
+        };
+        match b.glyph {
             // The AI button's sparkle.
-            self.sparkle(cv, r.x as f32 + self.pf(14.0), cy, self.pf(4.8), icon_c);
-        }
-        if let Some(g) = glyph {
-            self.glyph(cv, g, r.x as f32 + self.pf(15.0), cy, self.pf(5.8), icon_c);
+            None => self.sparkle(cv, r.x as f32 + self.pf(14.0), cy, self.pf(4.8), fg),
+            Some(g) => self.glyph(cv, g, r.x as f32 + self.pf(15.0), cy, self.pf(5.8), fg),
         }
         let base = (cy + self.pf(4.2)).round();
-        let tx = r.x as f32 + self.pf(10.0) + icon;
-        let end = self.te.draw(cv, ui, size, tx, base, label, fg, w);
-        if let Some(b) = badge {
-            self.te.draw(cv, ui, self.pf(11.5), end + self.pf(5.0), base, &b, ACCENT_FG(), w);
+        let mut end = r.x as f32 + self.pf(24.0);
+        if labels.shows(b) {
+            end = self.te.draw(cv, ui, self.pf(12.5), r.x as f32 + self.pf(28.0), base, &b.label, fg, w);
+        }
+        if let Some(b) = &b.badge {
+            self.te.draw(cv, ui, self.pf(11.5), end + self.pf(5.0), base, b, ACCENT_FG(), w);
         }
         r.x as f32
     }
@@ -5619,6 +5680,9 @@ mod file_pick_tests;
 #[cfg(test)]
 #[path = "ui_files_tests.rs"]
 mod files_tests;
+#[cfg(test)]
+#[path = "ui_fit_tests.rs"]
+mod fit_tests;
 #[cfg(test)]
 #[path = "ui_forecast_tests.rs"]
 mod forecast_tests;
