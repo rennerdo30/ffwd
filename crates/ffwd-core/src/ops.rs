@@ -5,7 +5,8 @@
 //! its duration (the start of the operation log, FF-13).
 
 use crate::autostash::{self, Aside, Rest};
-use crate::git::{Git, GitError};
+use crate::git::Git;
+use crate::refops::OpError;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,11 @@ pub enum Op {
     /// Pull and rebase (diverged branches, the user chose).
     PullRebase,
     Push,
+    /// Push the branch under its own name, although it tracks another one
+    /// (the user chose), and track that from then on.
+    PushOwn,
+    /// Push to what the branch tracks, although that has another name.
+    PushUpstream,
 }
 
 impl Op {
@@ -31,14 +37,14 @@ impl Op {
             Op::Fetch | Op::AutoFetch => "Fetching",
             Op::Pull | Op::PullMerge => "Pulling",
             Op::PullRebase => "Pulling with rebase",
-            Op::Push => "Pushing",
+            Op::Push | Op::PushOwn | Op::PushUpstream => "Pushing",
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Op::Fetch | Op::AutoFetch => "Fetch",
             Op::Pull | Op::PullMerge | Op::PullRebase => "Pull",
-            Op::Push => "Push",
+            Op::Push | Op::PushOwn | Op::PushUpstream => "Push",
         }
     }
 
@@ -47,6 +53,7 @@ impl Op {
         match self {
             Op::PullMerge | Op::PullRebase => Op::Pull,
             Op::AutoFetch => Op::Fetch,
+            Op::PushOwn | Op::PushUpstream => Op::Push,
             o => o,
         }
     }
@@ -77,8 +84,8 @@ const MAX_OUTPUT: usize = 64 * 1024;
 
 /// Arguments for `op` on the current branch. Pull and push respect the
 /// user's config (merge or rebase, push.default); a branch without an
-/// upstream is pushed to `origin` and starts tracking it.
-fn args(git: &Git, op: Op) -> Result<Vec<String>, GitError> {
+/// upstream is pushed to its remote (`push::remote_for`) and tracks that.
+fn args(git: &Git, op: Op) -> Result<Vec<String>, OpError> {
     Ok(match op {
         Op::Fetch => vec!["fetch".into(), "--all".into(), "--prune".into(), "--progress".into()],
         // No credential prompt or window (GIT_TERMINAL_PROMPT=0 is always
@@ -89,15 +96,10 @@ fn args(git: &Git, op: Op) -> Result<Vec<String>, GitError> {
         Op::PullRebase => vec!["pull".into(), "--rebase".into(), "--progress".into()],
         Op::Push => {
             let upstream = git.output_limited(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], 4096);
-            if upstream.is_ok() {
-                vec!["push".into(), "--progress".into()]
-            } else {
-                let branch = String::from_utf8_lossy(&git.output_limited(&["symbolic-ref", "--short", "HEAD"], 4096)?)
-                    .trim()
-                    .to_string();
-                vec!["push".into(), "--progress".into(), "--set-upstream".into(), "origin".into(), branch]
-            }
+            if upstream.is_ok() { vec!["push".into(), "--progress".into()] } else { crate::push::own_name(git)? }
         }
+        Op::PushOwn => crate::push::own_name(git)?,
+        Op::PushUpstream => crate::push::to_upstream(git)?,
     })
 }
 
@@ -257,8 +259,8 @@ pub fn summarize(op: Op, ok: bool, output: &str) -> String {
         }
         Op::PullRebase => "Pulled and rebased".into(),
         Op::Pull | Op::PullMerge => "Pulled".into(),
-        Op::Push if lines.iter().any(|l| l.starts_with("Everything up-to-date")) => "Pushed: nothing new".into(),
-        Op::Push => "Pushed".into(),
+        _ if lines.iter().any(|l| l.starts_with("Everything up-to-date")) => "Pushed: nothing new".into(),
+        Op::Push | Op::PushOwn | Op::PushUpstream => "Pushed".into(),
     }
 }
 

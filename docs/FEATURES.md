@@ -29,7 +29,7 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Space: commit details popup or large side-by-side view | **Built** | Space (or the diff bar's expand button) gives the selected commit's details and diff the whole main area; Space, Esc or the button brings the history back |
 | Collapsible details (`Ctrl+Shift+D`), vertical layout, one-line list layout | Partial | Below/beside layout is built |
 | Read a long commit description in full | **Built** | It scrolls in the commit header |
-| Compare two selected commits (swap order); compare a commit with local changes | Partial | Commit menu: *Mark for comparison*, then *Compare with …* on another commit; the details list the files between them with their diffs, **Swap** and **Close** in the header. A commit against local changes comes later |
+| Compare two selected commits (swap order); compare a commit with local changes | **Built** | Commit menu: *Mark for comparison*, then *Compare with …* on another commit, or pick two; the details list the files between them with their diffs, **Swap** and **Close** in the header. *Compare with the working tree* in the menu of a commit, branch, remote branch or tag also covers new files and follows edits |
 | Open a commit for review in its own window | M2 | |
 | Open a commit in the hosting site's web page | **Built** | Commit menu: Open on <host>, Copy web link (GitHub, GitLab, Bitbucket, Azure DevOps, Gitea-style) |
 | Highlight one author with a colour; `.mailmap` | M2 | |
@@ -81,8 +81,8 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 | Sort references (alphabetical, recently used) | **Built** | Branches by name or by most recent commit (Branches header menu; setting `sidebar.branch_order`) |
 | Upstream state icons; warning for an invalid upstream | Partial | Sidebar badges show ↑ahead ↓behind, and a red **gone** when the upstream was deleted on the remote; the branch menu offers *Stop tracking … (gone)*. Icons per state come later |
 | Change the tracking branch; track a remote branch (stash and re-apply) | Partial | Branch menu: *Set upstream…* / *Change upstream…* (checks the remote branch exists, then `git branch --set-upstream-to`). Stash and re-apply come with FF-38 |
-| Fast-forward a branch without checking it out; several at once | M2 | |
-| Select stale local branches | M2 | |
+| Fast-forward a branch without checking it out; several at once | **Built** | Branch menu, when it is only behind; the Branches header's menu moves all of them. The notice names the way back |
+| Select stale local branches | **Built** | The Branches header's menu selects those merged into the default branch or deleted on the remote; the notice says which reason counts how often, with a **Delete…** button that asks |
 | Annotated and signed tags (with a message) | **Built** | One dialog: name, optional message, signing (GPG, SSH or X.509, through `git`; on by default when `tag.gpgSign` is). A tag's menu shows its message, tagger and signature |
 | Tags: create (`Ctrl+Shift+G`), delete, push one or many | **Built** | Create, delete, push and delete on the remote, one or several (pick them in the sidebar) |
 | Delete remote branches; create and delete remote repositories | M1 | |
@@ -122,11 +122,11 @@ What a complete desktop Git client offers, grouped in 18 areas, with ffwd's stat
 |---|---|---|
 | Fetch, pull, push with progress | **Built** | |
 | Force push, only when the remote is unchanged (`--force-with-lease`) | **Built** | Offered when a push is refused, in the Push button's right-click menu and in the palette. It names the commits that go; commits that were never on your branch are never replaced |
-| Push to all remotes at once | M2 | |
+| Push to all remotes at once | **Built** | In the menu of a branch and of the Push button, when there are several remotes. One that fails does not keep the others from getting it |
 | Cancel a running operation | **Built** | The busy button (or the palette) cancels; git and every helper it started end (job object on Windows) |
 | Automatic fetch; prune on fetch | **Built** | Every 10 minutes by default (Settings: Off, 5, 10, 30 min); quiet unless something new arrives; never asks for credentials; fetch prunes |
 | Ahead and behind badges on the toolbar | **Built** | |
-| Push several branches or tags; push to a branch of another name | Partial | Push or delete on the remote one branch or tag from its menu, or several picked in the sidebar in one push (asks before deleting, names the restore commands); other names come later |
+| Push several branches or tags; push to a branch of another name | **Built** | Push or delete on the remote one branch or tag from its menu, or several picked in the sidebar in one push (asks before deleting, names the restore commands). *Push … to another name…* in the menu of a branch and of the Push button |
 | Set an upstream on the first push | **Built** | |
 | Multiple remotes; add, edit, remove; test the connection | **Built** | Add (URL, then a suggested name, then a fetch), edit URL, rename, remove (asks, names the way back), fetch one, test |
 | Filter branches in the Push, Pull and Track dropdowns | M1 | |

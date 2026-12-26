@@ -41,6 +41,8 @@ pub const SCREENS: &[&str] = &[
     "activity",
     "reflog",
     "rebase",
+    "history-compare",
+    "dialog-push",
     // Last: it moves the selection away from the commit with details.
     "history-several",
     "sheet",
@@ -514,6 +516,16 @@ pub fn apply_screen(ui: &mut Ui, screen: &str) -> Result<bool, String> {
         "history" => Ok(false),
         "diff-split" => {
             ui.diff_split = true;
+            Ok(false)
+        }
+        // A branch against the files on disk.
+        "history-compare" => {
+            ui.demo_compare();
+            Ok(false)
+        }
+        // A branch pushed under another name.
+        "dialog-push" => {
+            ui.demo_push_dialog();
             Ok(false)
         }
         // Three commits picked, with the menu for them.

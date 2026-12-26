@@ -28,11 +28,14 @@ pub enum Msg {
     },
     /// Ignored paths for Local Changes (FF-35).
     Ignored(Result<Vec<String>, String>),
-    /// Two commits compared (FF-33): `b`'s details against `a`.
+    /// Two ends compared (FF-33); `again`: only the files on disk changed.
     Compared {
-        seq: u64,
+        ends: (Oid, Option<Oid>),
+        again: bool,
         result: Result<Box<Details>, String>,
     },
+    /// Local branches that are probably done with (FF-36).
+    Stale(Result<ffwd_core::branches::Stale, String>),
     Diff {
         seq: u64,
         file: usize,
@@ -272,6 +275,12 @@ pub enum RefOp {
     DeleteMany(Vec<String>, Vec<String>, bool),
     /// remote, branches, tags
     DeleteRemoteMany(String, Vec<String>, Vec<String>),
+    /// Move these branches to their upstreams, without a checkout.
+    FastForward(Vec<String>),
+    /// branch, remote, name there, track it from now on (FF-39)
+    PushTo(String, String, String, bool),
+    /// branch, remotes
+    PushEverywhere(String, Vec<String>),
     /// Stash names (FF-38).
     StashDropMany(Vec<String>),
     /// folder, what it checks out (FF-45)
@@ -389,6 +398,9 @@ impl RefOp {
             RefOp::WorktreeRemove(p, _) => format!("Remove the worktree {p}"),
             RefOp::DeleteRemoteTag(r, t) => format!("Delete tag {t} on {r}"),
             RefOp::PushBranch(r, b) => format!("Push {b} to {r}"),
+            RefOp::PushTo(b, r, to, _) => format!("Push {b} to {r}/{to}"),
+            RefOp::PushEverywhere(b, r) => format!("Push {b} to {}", r.join(", ")),
+            RefOp::FastForward(b) => format!("Fast-forward {}", b.join(", ")),
             RefOp::DeleteRemoteBranch(r, b) => format!("Delete {b} on {r}"),
             RefOp::ApplyPatch(_, false) => "Apply a patch".into(),
             RefOp::ApplyPatch(_, true) => "Apply a patch (3-way)".into(),
@@ -436,7 +448,12 @@ impl RefOp {
             RefOp::RemoteTest(_) => "Testing the connection",
             RefOp::Sync(op) => op.verb(),
             RefOp::TakeSideAll(..) => "Resolving",
-            RefOp::PushTag(..) | RefOp::PushBranch(..) | RefOp::PushMany(..) => "Pushing",
+            RefOp::PushTag(..)
+            | RefOp::PushBranch(..)
+            | RefOp::PushMany(..)
+            | RefOp::PushTo(..)
+            | RefOp::PushEverywhere(..) => "Pushing",
+            RefOp::FastForward(_) => "Moving",
             RefOp::DeleteMany(..) => "Deleting",
             RefOp::DeleteRemoteMany(..) => "Deleting on the remote",
             RefOp::StashDropMany(_) => "Dropping the stashes",
@@ -564,7 +581,7 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
             ffwd_core::conflict::take_side_all(git, paths, *ours).map_err(r::OpError::Failed)
         }
         RefOp::PushTag(rm, t) => r::push_tag(git, rm, t),
-        RefOp::PushMany(rm, b, t) => r::push_many(git, rm, b, t),
+        RefOp::PushMany(rm, b, t) => ffwd_core::push::many(git, rm, b, t),
         RefOp::DeleteMany(b, t, f) => r::delete_many(git, b, t, *f),
         RefOp::DeleteRemoteMany(rm, b, t) => r::delete_remote_many(git, rm, b, t),
         RefOp::StashDropMany(v) => ffwd_core::stash::drop_many(git, v),
@@ -574,7 +591,10 @@ fn run_refop(git: &Git, op: &RefOp) -> Result<String, OpError> {
         }
         RefOp::WorktreeRemove(p, b) => ffwd_core::worktrees::remove(git, p, b.as_deref()),
         RefOp::DeleteRemoteTag(rm, t) => r::delete_remote_tag(git, rm, t),
-        RefOp::PushBranch(rm, b) => r::push_branch(git, rm, b),
+        RefOp::PushBranch(rm, b) => ffwd_core::push::branch(git, rm, b),
+        RefOp::PushTo(b, rm, to, track) => ffwd_core::push::to_name(git, b, rm, to, *track),
+        RefOp::PushEverywhere(b, remotes) => ffwd_core::push::everywhere(git, b, remotes),
+        RefOp::FastForward(b) => ffwd_core::branches::fast_forward(git, b),
         RefOp::DeleteRemoteBranch(rm, b) => r::delete_remote_branch(git, rm, b),
         RefOp::ApplyPatch(p, three) => ffwd_core::patches::apply(git, p, *three),
         RefOp::PrCheckout(remote, n) => ffwd_core::hosting::checkout(git, remote, *n),
@@ -899,6 +919,15 @@ fn parse_tz(s: &str) -> Option<i64> {
     Some(sign * (h * 3600 + m * 60))
 }
 
+/// What a changed file's diff is between.
+#[derive(Clone, Debug)]
+pub enum DiffFor {
+    /// A commit and its parents (the first one counts).
+    Commit(Oid, Vec<Oid>),
+    /// A comparison.
+    Compare(Oid, Option<Oid>),
+}
+
 enum Req {
     /// The tab closed or reloaded: the worker thread ends.
     Stop,
@@ -908,8 +937,7 @@ enum Req {
     },
     Diff {
         seq: u64,
-        id: Oid,
-        parents: Vec<Oid>,
+        between: DiffFor,
         file: usize,
         change: Box<diff::FileChange>,
         opts: diff::DiffOpts,
@@ -961,10 +989,12 @@ impl DetailWorker {
                         let result = diff::details(&git, id).map(Box::new).map_err(|e| e.to_string());
                         sink(Msg::Details { seq, result });
                     }
-                    Req::Diff { seq, id, parents, file, change, opts } => {
-                        let result = diff::file_diff_with(&git, id, &parents, &change, opts)
-                            .map(Box::new)
-                            .map_err(|e| e.to_string());
+                    Req::Diff { seq, between, file, change, opts } => {
+                        let result = match between {
+                            DiffFor::Commit(id, parents) => diff::file_diff_with(&git, id, &parents, &change, opts),
+                            DiffFor::Compare(a, b) => diff::compare_file(&git, a, b, &change, opts),
+                        };
+                        let result = result.map(Box::new).map_err(|e| e.to_string());
                         sink(Msg::Diff { seq, file, result });
                     }
                     Req::ChangeDiff { seq, entry, side, ignore_ws } => {
@@ -988,18 +1018,10 @@ impl DetailWorker {
         }
     }
 
-    pub fn diff(
-        &self,
-        seq: u64,
-        id: Oid,
-        parents: Vec<Oid>,
-        file: usize,
-        change: diff::FileChange,
-        opts: diff::DiffOpts,
-    ) {
+    pub fn diff(&self, seq: u64, between: DiffFor, file: usize, change: diff::FileChange, opts: diff::DiffOpts) {
         let (m, cv) = &*self.slot;
         if let Ok(mut g) = m.lock() {
-            g.1 = Some(Req::Diff { seq, id, parents, file, change: Box::new(change), opts });
+            g.1 = Some(Req::Diff { seq, between, file, change: Box::new(change), opts });
             cv.notify_one();
         }
     }

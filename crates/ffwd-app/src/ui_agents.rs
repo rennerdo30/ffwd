@@ -708,15 +708,11 @@ impl Ui {
                 match (tip, ffwd_core::Oid::from_hex(rec.base.as_bytes())) {
                     (Some(tip), Some(base)) => {
                         self.close_agents();
-                        self.leave_changes();
-                        self.leave_files();
-                        self.leave_activity();
-                        self.leave_reflog();
                         self.side_select_ref(&rec.branch, RefKind::Local);
                         if let Some(&row) = self.r.by_id.get(&tip) {
                             self.select(row as usize);
                         }
-                        self.start_compare(base, tip);
+                        self.start_compare(base, Some(tip));
                         self.set_notice(format!("Changes of {} against where it started", rec.branch));
                     }
                     _ => {

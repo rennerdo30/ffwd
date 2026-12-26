@@ -8,7 +8,7 @@
 use crate::fmt;
 use crate::text_field::TextField;
 use crate::theme::*;
-use crate::work::{DetailWorker, Msg, Sink};
+use crate::work::{DetailWorker, DiffFor, Msg, Sink};
 use ffwd_core::diff::{Details, FileDiff, LineKind};
 use ffwd_core::ops::Op;
 use ffwd_core::refs::{Ref, RefKind, Refs, StatusSummary};
@@ -25,10 +25,14 @@ pub use split_view::Split;
 mod activity_view;
 #[path = "ui_agents.rs"]
 mod agents_view;
+#[path = "ui_branches.rs"]
+mod branches;
 #[path = "ui_changes.rs"]
 mod changes_view;
 #[path = "ui_commitpick.rs"]
 mod commit_pick;
+#[path = "ui_compare.rs"]
+mod compare;
 #[path = "ui_conflict.rs"]
 mod conflict_view;
 #[path = "ui_difffind.rs"]
@@ -447,7 +451,7 @@ const LAYOUT_BESIDE: &str = "Layout: details beside the history";
 pub struct RepoState {
     /// A commit marked for comparison, and a comparison shown (from, to).
     pub compare_mark: Option<Oid>,
-    pub compare: Option<(Oid, Oid)>,
+    pub compare: Option<compare::Ends>,
     /// Where each file's diff was scrolled to, by commit and path (FF-41).
     pub diff_scroll: HashMap<(Oid, Box<str>), usize>,
     pub repo_name: String,
@@ -591,6 +595,8 @@ pub enum NoticeAct {
     RedoHistory,
     /// Put changes back that wait in the stash (FF-38).
     PutBack,
+    /// Delete the branches picked in the sidebar (asks first).
+    DeletePicked,
 }
 
 impl NoticeAct {
@@ -601,6 +607,7 @@ impl NoticeAct {
             NoticeAct::Undo | NoticeAct::UndoHistory => ("Undo", Glyph::Undo),
             NoticeAct::RedoHistory => ("Redo", Glyph::Undo),
             NoticeAct::PutBack => ("Put them back", Glyph::Stash),
+            NoticeAct::DeletePicked => ("Delete…", Glyph::Trash),
         }
     }
 }
@@ -757,6 +764,9 @@ pub struct Ui {
     people: Vec<String>,
     /// The notice says how many are picked.
     pick_notice: bool,
+    /// Branches (repository, branch, upstream) that are pushed to an upstream
+    /// of another name: the user said so.
+    push_there: HashSet<(PathBuf, String, String)>,
     cursor: Cursor,
     pointer_at: Option<(i32, i32)>,
     pub damage: Damage,
@@ -968,6 +978,7 @@ impl Ui {
             last_click: None,
             click_mods: (false, false),
             pick_notice: false,
+            push_there: HashSet::new(),
             people: Vec::new(),
             removing: None,
             cursor: Cursor::Default,
@@ -1381,6 +1392,10 @@ impl Ui {
 
     /// `aside`: with the uncommitted changes stashed meanwhile.
     pub(super) fn start_op_with(&mut self, op: Op, aside: Option<ffwd_core::autostash::Aside>) {
+        if op.button() == Op::Push && self.r.op.is_none() && self.needs_remote() {
+            return;
+        }
+        let op = if op == Op::Push { self.push_op() } else { op };
         // Fetch while the automatic one runs: it becomes the user's (its
         // result shows), nothing restarts.
         if op == Op::Fetch && self.r.op == Some(Op::AutoFetch) {
@@ -1678,6 +1693,7 @@ impl Ui {
                 self.damage.rects.push(self.lay.side);
                 // The tab shows a dot for uncommitted changes.
                 self.damage.rects.push(self.lay.tabs);
+                self.compare_again();
             }
             Msg::Log { mut batch, done, elapsed_ms } => {
                 if self.reread_batch(&mut batch, done, elapsed_ms) {
@@ -1718,24 +1734,8 @@ impl Ui {
                     self.damage.rects.push(r);
                 }
             }
-            Msg::Compared { seq, result } => match result {
-                Ok(d) if seq == self.r.seq => {
-                    // Not cached: the details of `b` stay its own.
-                    self.r.details = Some(d);
-                    self.r.diff = None;
-                    self.r.diff_top = 0;
-                    self.show_first_file();
-                    self.request_diff();
-                    // The diff pane now clips its own drawing (FF-58), so the
-                    // details damage is enough.
-                    self.damage.rects.extend([self.lay.details, self.lay.status]);
-                }
-                Err(e) if seq == self.r.seq => {
-                    self.r.compare = None;
-                    self.set_notice(format!("Could not compare: {e}"));
-                }
-                _ => {}
-            },
+            Msg::Compared { ends, again, result } => self.on_compared(ends, again, result),
+            Msg::Stale(r) => self.on_stale(r),
             Msg::Details { seq, result } => match result {
                 Ok(d) => {
                     let id = d.id;
@@ -1829,8 +1829,15 @@ impl Ui {
                 }
                 // A rewritten branch, or somebody else's commits: find out
                 // which, and offer what fits (FF-71).
-                if out.op == Op::Push && !out.ok && ffwd_core::force::rejected(&out.output) {
+                let push = out.op.button() == Op::Push;
+                if push && !out.ok && ffwd_core::force::rejected(&out.output) {
                     self.ask_force_push(false);
+                }
+                if push && !out.ok && ffwd_core::push::other_name(&out.output) {
+                    self.ask_where_to_push();
+                }
+                if out.op == Op::PushUpstream && out.ok {
+                    self.remember_push_there();
                 }
                 // Refs, status and history changed: load them again.
                 if moved {
@@ -1965,6 +1972,7 @@ impl Ui {
         self.r.rebase = None;
         self.r.files = files_view::Files::default();
         self.clear_commit_picks();
+        self.end_demo_compare();
         self.r.search = None;
         self.diff_find = None;
         self.diff_split = false;
@@ -2111,6 +2119,7 @@ impl Ui {
                     self.run_refop(crate::work::RefOp::PutBack(id));
                 }
             }
+            NoticeAct::DeletePicked => self.ask_delete_picked(),
         }
     }
 
@@ -2204,6 +2213,7 @@ impl Ui {
         self.r.body_top = 0;
         let id = self.r.commits[row].id;
         self.r.compare = None;
+        self.compare_btns = [Rect::default(); 2];
         // Same-frame answer: cached details show at once; otherwise the
         // header paints from the list data and the rest fills in.
         self.r.details = self.r.cache.get(&id).cloned();
@@ -2252,7 +2262,7 @@ impl Ui {
         if let (Some(w), Some(d)) = (&self.r.worker, &self.r.details)
             && let Some(f) = d.files.get(self.r.sel_file)
         {
-            w.diff(self.r.seq, d.id, d.parents.clone(), self.r.sel_file, f.clone(), self.diff_opts);
+            w.diff(self.r.seq, self.diff_for(d), self.r.sel_file, f.clone(), self.diff_opts);
         }
     }
 
@@ -2466,6 +2476,7 @@ impl Ui {
             (Focus::List | Focus::Files | Focus::Diff, Key::Char(' ')) => self.toggle_diff_max(),
             (_, Key::Esc) if self.diff_max => self.toggle_diff_max(),
             (Focus::List, Key::Esc) if !self.r.multi.is_empty() => self.clear_commit_picks(),
+            (_, Key::Esc) if self.r.compare.is_some() && self.history_shown() => self.close_compare(),
             (Focus::Files, Key::Up) | (Focus::Files, Key::Char('k')) => {
                 self.select_file(self.r.sel_file.saturating_sub(1))
             }
@@ -2739,17 +2750,8 @@ impl Ui {
         if self.notice_btn.contains(x, y) {
             return self.notice_click();
         }
-        if self.r.compare.is_some() && self.history_shown() {
-            if self.compare_btns[0].contains(x, y)
-                && let Some((a, b)) = self.r.compare
-            {
-                return self.start_compare(b, a);
-            }
-            if self.compare_btns[1].contains(x, y) {
-                let row = self.r.sel;
-                self.r.compare = None;
-                return self.select(row);
-            }
+        if self.compare_click(x, y) {
+            return;
         }
         if !self.r.changes_view && self.r.search.is_none() && self.head_find_rect.contains(x, y) {
             return self.open_search();
@@ -3189,19 +3191,24 @@ impl Ui {
     /// Loads the selected image file's old and new version on a worker.
     fn load_diff_images(&mut self, seq: u64) {
         let (Some(g), Some(t)) = (self.git_for_tab(), self.tabs.get(self.cur_tab)) else { return };
-        let Some(c) = self.r.commits.get(self.r.sel) else { return };
-        let Some(f) = self.r.details.as_ref().and_then(|d| d.files.get(self.r.sel_file)).cloned() else { return };
-        let sha = c.id.to_string();
-        let parent = c.parents.first().map(|p| p.to_string());
+        let Some(d) = &self.r.details else { return };
+        let Some(f) = d.files.get(self.r.sel_file).cloned() else { return };
+        // `None`: nothing before it, or what is on disk after it.
+        let (from, to) = match self.diff_for(d) {
+            DiffFor::Commit(id, parents) => (parents.first().copied(), Some(id)),
+            DiffFor::Compare(a, b) => (Some(a), b),
+        };
         self.r.diff_images = None;
         let sink = (self.sinks)(t.id);
         crate::work::spawn("diff-images", &sink, move |sink| {
             let old_path = f.old_path.as_deref().unwrap_or(&f.path).to_string();
-            let old = match (&parent, f.status) {
-                (Some(p), s) if s != b'A' => Some(crate::image::load(&g, p, &old_path)),
-                _ => None,
-            };
-            let new = (f.status != b'D').then(|| crate::image::load(&g, &sha, &f.path));
+            let old = from
+                .filter(|_| !matches!(f.status, b'A' | b'?'))
+                .map(|p| crate::image::load(&g, &p.to_string(), &old_path));
+            let new = (f.status != b'D').then(|| match to {
+                Some(id) => crate::image::load(&g, &id.to_string(), &f.path),
+                None => crate::image::load_file(&g.root.join(&*f.path)),
+            });
             sink(Msg::DiffImages { seq, old, new });
         });
     }
@@ -4536,8 +4543,7 @@ impl Ui {
         let (id, has_body) = (c.id, c.has_body);
         let compare = self.r.compare;
         let subject = match compare {
-            // Plain ASCII: the UI font has every glyph on every OS.
-            Some((a, b)) => format!("Changes from {} to {}", a.short(8), b.short(8)),
+            Some(ends) => self.compare_title(ends),
             None => c.subject.to_string(),
         };
         let (subject_fs, body_fs, body_w) = (self.pf(15.0), self.pf(12.5), maxw - self.pf(8.0));
@@ -4545,10 +4551,12 @@ impl Ui {
             DetailsHead { subject: wrap(&mut self.te, semi, subject_fs, &subject, maxw), ..DetailsHead::default() };
         h.subject.truncate(2);
         let lines = h.subject.len().max(1) as f32;
-        // The controls of a comparison take a row of their own.
-        let controls = if compare.is_some() { self.pf(32.0) } else { 0.0 };
-        h.author_y = self.pf(26.0) + lines * self.pf(21.0) + controls + self.pf(7.0);
-        let below = h.author_y + self.pf(20.0);
+        h.author_y = self.pf(26.0) + lines * self.pf(21.0) + self.pf(7.0);
+        let below = match compare {
+            // Its buttons and its two ends instead of who and when.
+            Some(_) => h.author_y + self.pf(compare::CONTROLS_H + 2.0 * compare::END_H - 14.0),
+            None => h.author_y + self.pf(20.0),
+        };
         let loaded = self.r.details.as_ref().filter(|d| d.id == id && compare.is_none());
         let paragraphs = loaded.map(|d| body_paragraphs(&d.message)).unwrap_or_default();
         for p in &paragraphs {
@@ -4639,7 +4647,7 @@ impl Ui {
             );
             return;
         };
-        let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
+        let (ui, semi) = (self.f.ui, self.f.semi);
         let pad = self.pf(DETAILS_PAD);
         let x0 = d.x as f32 + pad;
         let maxw = d.w as f32 - 2.0 * pad;
@@ -4651,54 +4659,9 @@ impl Ui {
             y += self.pf(21.0);
         }
         self.compare_btns = [Rect::default(); 2];
-        if compare.is_some() {
-            // Swap and Close, the comparison's controls (FF-33).
-            let mut bx = x0;
-            for (k, (label, g)) in [("Swap", Glyph::Reset), ("Close", Glyph::Close)].into_iter().enumerate() {
-                let w = self.te.measure(semi, self.pf(11.5), label) + self.pf(32.0);
-                let b = Rect::new(bx as i32, (y - self.pf(12.0)) as i32, w as i32, self.px(24.0));
-                let hot = self.is_hot(Hot::Compare(k));
-                let (bg, border) = if hot { (CONTROL_HOVER(), BORDER_HOVER()) } else { (BG_BAR(), BORDER()) };
-                cv.round_border(b, self.pf(5.0), border, bg);
-                let cy = b.y as f32 + b.h as f32 / 2.0;
-                self.glyph(cv, g, b.x as f32 + self.pf(13.0), cy, self.pf(5.0), TEXT_2());
-                self.te.draw(
-                    cv,
-                    semi,
-                    self.pf(11.5),
-                    b.x as f32 + self.pf(22.0),
-                    (cy + self.pf(4.0)).round(),
-                    label,
-                    TEXT(),
-                    w,
-                );
-                self.compare_btns[k] = b;
-                bx += w + self.pf(8.0);
-            }
-        }
-        // Who and when, with the commit's own id and its parents.
-        let ay = d.y as f32 + head.author_y;
-        let av = self.pf(12.0);
-        cv.fill_circle(x0 + av, ay, av, avatar(&c.email));
-        let ini = fmt::initials(&c.author);
-        let iw = self.te.measure(semi, self.pf(10.0), &ini);
-        self.te.draw(cv, semi, self.pf(10.0), x0 + av - iw / 2.0, ay + self.pf(3.5), &ini, 0xf2f3f5, av * 2.0);
-        let mx = x0 + av * 2.0 + self.pf(10.0);
-        let mw = x0 + maxw - mx;
-        let end = self.te.draw(cv, semi, self.pf(12.5), mx, ay - self.pf(2.0), &c.author, TEXT(), mw * 0.6);
-        let ex = end + self.pf(8.0);
-        self.te.draw(cv, ui, self.pf(11.5), ex, ay - self.pf(2.0), &c.email, TEXT_4(), mx + mw - ex);
-        let l2 = ay + self.pf(13.0);
-        let when = fmt::date_and_age(c.time, self.now, self.r.tz);
-        let mut sx = self.te.draw(cv, ui, self.pf(11.5), mx, l2, &when, TEXT_3(), mw) + self.pf(12.0);
-        let ids = std::iter::once(("", c.id.short(8))).chain(c.parents.iter().take(2).map(|p| ("parent ", p.short(8))));
-        for (what, id) in ids {
-            let w = self.te.measure(ui, self.pf(11.5), what) + self.te.measure(mono, self.pf(11.0), &id);
-            if sx + w > mx + mw {
-                break;
-            }
-            sx = self.te.draw(cv, ui, self.pf(11.5), sx, l2, what, TEXT_4(), w);
-            sx = self.te.draw(cv, mono, self.pf(11.0), sx, l2, &id, TEXT_3(), w) + self.pf(12.0);
+        match compare {
+            Some(ends) => self.paint_compare_head(cv, ends, x0, y, maxw),
+            None => self.paint_author(cv, &c, x0, d.y as f32 + head.author_y, maxw),
         }
         // The description, scrolled by the wheel when it is longer.
         let lh = self.pf(BODY_LINE);
@@ -4807,7 +4770,8 @@ impl Ui {
                     let cy = ry as f32 + rh as f32 / 2.0;
                     let base = (cy + self.pf(4.5)).round();
                     let (sc, sl) = match f.status {
-                        b'A' => (ADD(), "A"),
+                        // `?`: Git does not know it yet.
+                        b'A' | b'?' => (ADD(), "A"),
                         b'D' => (DEL(), "D"),
                         b'R' => (REN(), "R"),
                         b'C' => (REN(), "C"),
@@ -4831,6 +4795,8 @@ impl Ui {
                     };
                     let stat = match (f.added, f.removed) {
                         (Some(a), Some(r)) => format!("+{a} −{r}"),
+                        // Binary, or too large to count.
+                        _ if f.status == b'?' => "new".into(),
                         _ => "bin".into(),
                     };
                     let stw = self.te.measure(ui, self.pf(11.5), &stat);
@@ -4868,6 +4834,34 @@ impl Ui {
             }
         }
         self.paint_diff(cv);
+    }
+
+    /// Who and when, with the commit's own id and its parents; `ay` is the
+    /// middle of the block.
+    fn paint_author(&mut self, cv: &mut Canvas, c: &Commit, x0: f32, ay: f32, maxw: f32) {
+        let (ui, semi, mono) = (self.f.ui, self.f.semi, self.f.mono);
+        let av = self.pf(12.0);
+        cv.fill_circle(x0 + av, ay, av, avatar(&c.email));
+        let ini = fmt::initials(&c.author);
+        let iw = self.te.measure(semi, self.pf(10.0), &ini);
+        self.te.draw(cv, semi, self.pf(10.0), x0 + av - iw / 2.0, ay + self.pf(3.5), &ini, 0xf2f3f5, av * 2.0);
+        let mx = x0 + av * 2.0 + self.pf(10.0);
+        let mw = x0 + maxw - mx;
+        let end = self.te.draw(cv, semi, self.pf(12.5), mx, ay - self.pf(2.0), &c.author, TEXT(), mw * 0.6);
+        let ex = end + self.pf(8.0);
+        self.te.draw(cv, ui, self.pf(11.5), ex, ay - self.pf(2.0), &c.email, TEXT_4(), mx + mw - ex);
+        let l2 = ay + self.pf(13.0);
+        let when = fmt::date_and_age(c.time, self.now, self.r.tz);
+        let mut sx = self.te.draw(cv, ui, self.pf(11.5), mx, l2, &when, TEXT_3(), mw) + self.pf(12.0);
+        let ids = std::iter::once(("", c.id.short(8))).chain(c.parents.iter().take(2).map(|p| ("parent ", p.short(8))));
+        for (what, id) in ids {
+            let w = self.te.measure(ui, self.pf(11.5), what) + self.te.measure(mono, self.pf(11.0), &id);
+            if sx + w > mx + mw {
+                break;
+            }
+            sx = self.te.draw(cv, ui, self.pf(11.5), sx, l2, what, TEXT_4(), w);
+            sx = self.te.draw(cv, mono, self.pf(11.0), sx, l2, &id, TEXT_3(), w) + self.pf(12.0);
+        }
     }
 
     /// The diff pane, clipped to it: its bar's controls can be wider than
@@ -5573,8 +5567,14 @@ fn merge_rects(mut v: Vec<Rect>) -> Vec<Rect> {
 #[path = "ui_aside_tests.rs"]
 mod aside_tests;
 #[cfg(test)]
+#[path = "ui_branches_tests.rs"]
+mod branches_tests;
+#[cfg(test)]
 #[path = "ui_commitpick_tests.rs"]
 mod commit_pick_tests;
+#[cfg(test)]
+#[path = "ui_compare_tests.rs"]
+mod compare_tests;
 #[cfg(test)]
 #[path = "ui_discard_tests.rs"]
 mod discard_tests;
@@ -9252,11 +9252,11 @@ pub(crate) mod tests {
         let (first, last) = (ui.r.commits[2].id, ui.r.commits[0].id);
         pick(&mut ui, 2, "Mark for comparison");
         assert_eq!(ui.r.compare_mark, Some(first));
-        pick(&mut ui, 0, "Compare with");
+        pick(&mut ui, 0, &format!("Compare with {}", first.short(8)));
         pump(&mut ui, "the comparison", &|u| {
             u.r.details.as_ref().is_some_and(|d| d.parents == [first]) && u.r.diff.is_some()
         });
-        assert_eq!(ui.r.compare, Some((first, last)));
+        assert_eq!(ui.r.compare, Some((first, Some(last))));
         let mut names: Vec<String> = ui.r.details.as_ref().unwrap().files.iter().map(|f| f.path.to_string()).collect();
         names.sort();
         assert_eq!(names, ["a.txt", "b.txt"]);
@@ -9265,7 +9265,7 @@ pub(crate) mod tests {
         let b = ui.compare_btns[0];
         ui.click(b.x + 4, b.y + b.h / 2);
         pump(&mut ui, "the swapped comparison", &|u| u.r.details.as_ref().is_some_and(|d| d.parents == [last]));
-        assert_eq!(ui.r.compare, Some((last, first)));
+        assert_eq!(ui.r.compare, Some((last, Some(first))));
         assert_partial_paint_is_full(&mut ui, &mut screen, "swapped");
         // Close: the selected commit's own details again.
         let c = ui.compare_btns[1];

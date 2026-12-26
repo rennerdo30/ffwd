@@ -6,6 +6,7 @@
 //! CLI, gitoxide and libgit2 is open (docs/SPEC.md §4) and will be measured.
 
 pub mod autostash;
+pub mod branches;
 pub mod changes;
 pub mod clone;
 pub mod conflict;
@@ -19,6 +20,7 @@ pub mod log;
 pub mod message;
 pub mod ops;
 pub mod patches;
+pub mod push;
 pub mod rebase;
 pub mod reflog;
 pub mod refops;

@@ -150,7 +150,13 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
   - If the remote has commits that were never on the local branch (its reflog decides), replacing is not offered, only pulling them in.
   - The same question is in the Push button's right-click menu and in the palette. A plain `--force` exists nowhere.
 - **Diverged pull:** when both sides have new commits and Git's settings don't decide, a dialog offers **Merge** or **Rebase**.
-- **Branches and tags on the remote:** a branch's menu has "Push <branch> to origin" (sets the upstream); a tag's menu has "Push tag" and "Delete tag on origin…"; a remote branch's menu has "Delete <branch> on <remote>…". Deleting asks first and names the command that pushes it back.
+- **Where a push goes** (FF-39, FF-80):
+  - **First push:** to the remote that the Git settings name, else `origin`, else the first one. The branch tracks that from then on.
+  - **No remote yet:** Push opens **Add a remote**.
+  - **The branch tracks one of another name** (`fix`, created from `origin/main`): Git leaves that open, so ffwd asks: **Push as fix**, a branch of its own that it tracks from then on, or **Push to origin/main**. The second answer holds until the window closes.
+  - **Another name, all remotes:** in the right-click menu of a branch and of the Push button. The dialog takes the remote and the name in one field, and a switch says whether the branch tracks it from then on.
+  - **What a branch tracks never changes by itself:** a push to another remote leaves it, unless the branch tracks nothing yet.
+- **Branches and tags on the remote:** a branch's menu has "Push <branch> to origin"; a tag's menu has "Push tag" and "Delete tag on origin…"; a remote branch's menu has "Delete <branch> on <remote>…". Deleting asks first and names the command that pushes it back.
 
 ## Activity log (FF-48)
 
@@ -163,6 +169,14 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Keys:** `↑`/`↓` move; `j`/`k`/Space scroll the detail; `Ctrl+C` copies the entry with its commands and output; `Esc` goes back to the history.
 - **Privacy and memory:** the log lives in memory only, capped at 500 entries and 200 commands of 16 KB output each; nothing is written to disk.
 
+## Branches in order (FF-36)
+
+- **Fast-forward without a checkout:** in the menu of a branch that is only behind its upstream, and for all of them in the Branches header's menu. A branch with commits of its own, or one that a worktree has checked out, is not offered. The notice names the command that goes back.
+- **Select stale branches** (Branches header's menu) picks the local branches that are merged into the default branch, here or on the remote, and those whose remote branch is gone.
+  - It never picks the default branch, a long-lived one (`main`, `master`, `trunk`, `develop`, `development`, `dev`), one that is checked out in a worktree, or one that never got a commit.
+  - The notice says how many are picked for which reason, with **Delete…** beside it. That asks first.
+- **Deleting** keeps a branch only if it has commits that are on no other branch, whichever branch is checked out.
+
 ## Several commits at once, and merges (FF-37)
 
 - **Pick:** `Ctrl+click` (`Cmd+click` on macOS) adds a commit or takes it out, `Shift+click` and `Shift+↑ ↓` pick a range. A commit's menu has **Add to the selection**. `Esc` or a plain click ends it. Stashes in the list can't be picked.
@@ -172,6 +186,13 @@ The capture above is the real PoC UI. `ffwd --snapshot` rendered it offscreen fr
 - **Squash** and **Drop** open the interactive rebase plan with the commits prepared. It shows what will happen, and nothing happens before **Start rebase**. Squashed commits move next to the oldest of them.
 - **Merge commits:** cherry-pick and revert ask which side is meant, and name the last commit of each. With several commits, a merge counts as what it brought in.
 - **Commits that change nothing** (the branch has them already) are skipped, and the notice says how many.
+
+## Comparing (FF-33)
+
+- **Two commits:** pick both, or mark one in its menu and choose **Compare with …** on the other.
+- **With the working tree:** in the menu of a commit, a branch, a remote branch or a tag. The files are as they are on disk, committed or not, new ones too. The comparison follows edits when the window gets the focus and after each operation.
+- **The header** names both ends by their branch or tag, else by their commit, with **Swap** and **Close** (also `Esc`). Swap is not there for the working tree, which is always the newer side.
+- **Everything in the pane is about the comparison** (FF-81): diffs, images before and after, and a file's menu with its patch and the diff tool.
 
 ## Undo in the history (FF-72)
 
